@@ -4,6 +4,7 @@ import * as path from 'path';
 import { ZTTeamAuthGuard } from '../auth/auth.guard';
 import { ZTTeamRenderProcessor } from './render.processor';
 import { PrismaService } from '../prisma/prisma.service';
+import { ztteam_ownerScope } from '../common/ztteam_access.util';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { Observable, fromEvent } from 'rxjs';
 import { map } from 'rxjs/operators';
@@ -190,9 +191,7 @@ export class ZTTeamRenderController {
     /** Lọc dữ liệu theo User đang đăng nhập (chặn Manager xem của Admin) */
     where.page = {
       ...where.page,
-      fb_account: {
-        owner_user_id: req.user.sub
-      }
+      fb_account: await ztteam_ownerScope(this.prisma, req.user.sub)
     };
 
     const [reels, total] = await Promise.all([

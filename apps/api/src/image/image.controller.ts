@@ -5,6 +5,7 @@ import { diskStorage } from 'multer';
 import { ZTTeamAuthGuard } from '../auth/auth.guard';
 import { ZTTeamImageProcessor } from './image.processor';
 import { PrismaService } from '../prisma/prisma.service';
+import { ztteam_ownerScope } from '../common/ztteam_access.util';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { Observable, fromEvent } from 'rxjs';
 import { map } from 'rxjs/operators';
@@ -193,9 +194,7 @@ export class ZTTeamImageController {
         OR: [
           {
             page: {
-              fb_account: {
-                owner_user_id: req.user.sub,
-              },
+              fb_account: await ztteam_ownerScope(this.prisma, req.user.sub),
             },
           },
           {

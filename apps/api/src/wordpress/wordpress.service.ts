@@ -1,6 +1,7 @@
 import { Injectable, Logger, HttpException, HttpStatus, Inject, forwardRef } from '@nestjs/common';
 import { HttpService } from '@nestjs/axios';
 import { PrismaService } from '../prisma/prisma.service';
+import { ztteam_ownerScope } from '../common/ztteam_access.util';
 import { firstValueFrom } from 'rxjs';
 import * as crypto from 'crypto';
 import * as fs from 'fs';
@@ -155,7 +156,7 @@ export class ZTTeamWordpressService {
     }
 
     return this.prisma.ztteam_target_sites.update({
-      where: { id: siteId, owner_user_id: userId },
+      where: { id: siteId, ...(await ztteam_ownerScope(this.prisma, userId)) },
       data: updateData
     });
   }
@@ -163,7 +164,7 @@ export class ZTTeamWordpressService {
   /** ZTTeam: Bật / Tắt nhanh chế độ Đăng Thủ Công cho Website WordPress đích */
   async ztteam_toggleSiteManual(userId: string, siteId: string, isManual: boolean) {
     const site = await this.prisma.ztteam_target_sites.findFirst({
-      where: { id: siteId, owner_user_id: userId }
+      where: { id: siteId, ...(await ztteam_ownerScope(this.prisma, userId)) }
     });
 
     if (!site) {
@@ -178,7 +179,7 @@ export class ZTTeamWordpressService {
 
   async ztteam_getTargetSites(userId: string) {
     return this.prisma.ztteam_target_sites.findMany({
-      where: { owner_user_id: userId },
+      where: await ztteam_ownerScope(this.prisma, userId),
       select: {
         id: true,
         wp_url: true,
@@ -196,7 +197,7 @@ export class ZTTeamWordpressService {
 
   async ztteam_deleteTargetSite(userId: string, siteId: string) {
     return this.prisma.ztteam_target_sites.deleteMany({
-      where: { id: siteId, owner_user_id: userId }
+      where: { id: siteId, ...(await ztteam_ownerScope(this.prisma, userId)) }
     });
   }
 
