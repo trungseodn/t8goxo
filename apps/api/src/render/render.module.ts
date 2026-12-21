@@ -1,5 +1,4 @@
 import { Module } from '@nestjs/common';
-import { HttpModule } from '@nestjs/axios';
 import { ZTTeamRenderProcessor } from './render.processor';
 import { ZTTeamRenderController } from './render.controller';
 import { PrismaModule } from '../prisma/prisma.module';
@@ -14,7 +13,6 @@ import { ZTTeamWordpressModule } from '../wordpress/wordpress.module';
 
 @Module({
   imports: [
-    HttpModule,
     PrismaModule, 
     ZTTeamAIModule, 
     ZTTeamAudioModule, 

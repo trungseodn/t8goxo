@@ -20,6 +20,7 @@ apps/api/uploads/
 # Logs & temp
 *.log
 *.sql
+!apps/api/prisma/migrations/**/migration.sql
 npm-debug.log*
 yarn-debug.log*
 yarn-error.log*

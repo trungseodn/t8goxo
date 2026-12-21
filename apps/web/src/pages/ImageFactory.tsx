@@ -382,7 +382,7 @@ export default function ImageFactory() {
                           <span className="material-symbols-outlined text-[14px]">check_circle</span> Đã xuất bản lên Facebook
                         </span>
                         <a
-                          href={`https://www.facebook.com/${image.page?.fb_page_id}/posts/${image.fb_post_id}`}
+                          href={image.fb_video_id ? `https://www.facebook.com/reel/${image.fb_video_id}` : `https://www.facebook.com/${image.page?.fb_page_id}/posts/${image.fb_post_id}`}
                           target="_blank"
                           rel="noopener noreferrer"
                           className="px-3 py-1 bg-fb-blue/15 hover:bg-fb-blue/25 text-fb-blue rounded-lg text-xs font-bold flex items-center gap-1 transition-colors"

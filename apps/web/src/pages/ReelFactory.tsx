@@ -187,7 +187,7 @@ export default function ReelFactory() {
                       </a>
                     )}
                     {reel.status === 'POSTED' && reel.fb_post_id && reel.page?.fb_page_id && (
-                      <a href={`https://www.facebook.com/${reel.page.fb_page_id}/videos/${reel.fb_post_id}`} target="_blank" rel="noreferrer" title="Xem bài đã đăng trên Fanpage" className="w-8 h-8 rounded-full bg-blue-500/15 hover:bg-blue-500/30 flex items-center justify-center text-blue-400 transition-colors">
+                      <a href={reel.fb_video_id ? `https://www.facebook.com/reel/${reel.fb_video_id}` : `https://www.facebook.com/${reel.page.fb_page_id}/videos/${reel.fb_post_id}`} target="_blank" rel="noreferrer" title="Xem bài đã đăng trên Fanpage" className="w-8 h-8 rounded-full bg-blue-500/15 hover:bg-blue-500/30 flex items-center justify-center text-blue-400 transition-colors">
                         <span className="material-symbols-outlined text-[16px]">open_in_new</span>
                       </a>
                     )}

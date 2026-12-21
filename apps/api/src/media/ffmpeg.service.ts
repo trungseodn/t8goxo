@@ -43,7 +43,7 @@ export class ZTTeamFFmpegService {
     /**
      * Keep original image ratio (fit) and fill the rest with a blurred version of the same image
      */
-    const cmd = `ffmpeg -y -i "${imagePath}" -vf "split[original][copy];[copy]hue=s=0,scale=${vw}:${vh}:force_original_aspect_ratio=increase,crop=${vw}:${vh},boxblur=20:20[bg];[original]hue=s=0,scale=${vw}:${vh}:force_original_aspect_ratio=decrease[fg];[bg][fg]overlay=(W-w)/2:(H-h)/2" -frames:v 1 "${outputPath}"`;
+    const cmd = `ffmpeg -y -i "${imagePath}" -vf "split[original][copy];[copy]scale=${vw}:${vh}:force_original_aspect_ratio=increase,crop=${vw}:${vh},boxblur=20:20,eq=brightness=-0.06:saturation=0.85[bg];[original]eq=contrast=1.06:saturation=1.14,scale=${vw}:${vh}:force_original_aspect_ratio=decrease[fg];[bg][fg]overlay=(W-w)/2:(H-h)/2" -frames:v 1 "${outputPath}"`;
 
     try {
       await this.ztteam_runFfmpeg(cmd, 30000);
@@ -76,17 +76,17 @@ export class ZTTeamFFmpegService {
     const fgBasePath = path.join(workDir, `motion_fg_${Date.now()}.jpg`);
 
     try {
-      /** Step 1: Pre-generate static blurred 9:16 background once (ultra-fast ~0.2s) with black and white effect */
-      const bgCmd = `ffmpeg -y -i "${imagePath}" -vf "hue=s=0,scale=${vw}:${vh}:force_original_aspect_ratio=increase,crop=${vw}:${vh},boxblur=25:10" -frames:v 1 "${bgPath}"`;
+      /** Step 1: Pre-generate blurred 9:16 ambient color background (ultra-fast ~0.2s) */
+      const bgCmd = `ffmpeg -y -i "${imagePath}" -vf "scale=${vw}:${vh}:force_original_aspect_ratio=increase,crop=${vw}:${vh},boxblur=25:10,eq=brightness=-0.08:saturation=0.85" -frames:v 1 "${bgPath}"`;
       await this.ztteam_runFfmpeg(bgCmd, 20000);
 
-      /** Step 2: Pre-scale foreground base once to 1200x1200 with black and white effect */
-      const fgCmd = `ffmpeg -y -i "${imagePath}" -vf "hue=s=0,scale=${vw}:${vw}:force_original_aspect_ratio=decrease" -frames:v 1 "${fgBasePath}"`;
+      /** Step 2: Pre-scale crisp full-color foreground base once to 1080x1080 */
+      const fgCmd = `ffmpeg -y -i "${imagePath}" -vf "eq=contrast=1.06:saturation=1.14,scale=${vw}:${vw}:force_original_aspect_ratio=decrease" -frames:v 1 "${fgBasePath}"`;
       await this.ztteam_runFfmpeg(fgCmd, 20000);
 
       /** Step 3: Render smooth bicubic zoom (eval=frame calculates sub-pixel bicubic on each frame with 0 jitter) */
-      const zoomFactor = motionStyle === 'cinematic_zoom' ? 0.18 : 0.12;
-      const compositeCmd = `ffmpeg -y -loop 1 -t ${duration} -i "${bgPath}" -loop 1 -t ${duration} -i "${fgBasePath}" -filter_complex "[1:v]scale='${vw}*(1+${zoomFactor}*t/${duration})':-1:eval=frame:flags=bicubic[fg];[0:v][fg]overlay=(W-w)/2:(H-h)/2" -c:v libx264 -preset veryfast -pix_fmt yuv420p "${outputPath}"`;
+      const zoomFactor = motionStyle === 'cinematic_zoom' ? 0.18 : 0.14;
+      const compositeCmd = `ffmpeg -y -loop 1 -t ${duration} -i "${bgPath}" -loop 1 -t ${duration} -i "${fgBasePath}" -filter_complex "[1:v]scale='${vw}*(1+${zoomFactor}*t/${duration})':-1:eval=frame:flags=bicubic[fg];[0:v][fg]overlay=(W-w)/2:(H-h)/2" -c:v libx264 -preset veryfast -pix_fmt yuv420p -movflags +faststart "${outputPath}"`;
       await this.ztteam_runFfmpeg(compositeCmd, 60000);
 
       this.logger.log(`Butter-smooth motion video created: ${outputPath}`);
@@ -144,8 +144,8 @@ export class ZTTeamFFmpegService {
     for (let i = 0; i < actualN; i++) {
       const imgPath = images[i % images.length];
       inputs += `-loop 1 -t ${imageDur} -i "${imgPath}" `;
-      /** Convert image to black and white and ensure yuv420p format */
-      filterComplex += `[${i}:v]hue=s=0,format=yuv420p[v${i}];`;
+      /** Keep vivid full-color image and ensure yuv420p format */
+      filterComplex += `[${i}:v]eq=contrast=1.06:saturation=1.12,format=yuv420p[v${i}];`;
     }
 
     if (actualN === 1) {
@@ -241,7 +241,7 @@ export class ZTTeamFFmpegService {
       audioMap = '-map 3:a';
     }
 
-    const cmd = `ffmpeg -y ${inputs} -filter_complex "${filterComplex}" -map "[vout]" ${audioMap} -c:v libx264 -preset fast -crf 23 -c:a aac -b:a 128k -shortest -t ${duration} "${outputPath}"`;
+    const cmd = `ffmpeg -y ${inputs} -filter_complex "${filterComplex}" -map "[vout]" ${audioMap} -c:v libx264 -preset fast -crf 21 -pix_fmt yuv420p -movflags +faststart -c:a aac -b:a 128k -shortest -t ${duration} "${outputPath}"`;
 
     try {
       await this.ztteam_runFfmpeg(cmd, 180000);

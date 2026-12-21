@@ -351,7 +351,8 @@ export class ZTTeamCrawlerService {
         firstCommentText = ztteam_getNewsComment(wpResult.url);
       }
 
-      if (targetPage.add_link_to_caption && !fanpageCaption.includes(wpResult.url)) {
+      const allowLinkInCaption = (targetPage as any).link_mode !== 'view_threshold' && (targetPage as any).link_mode !== 'disabled';
+      if (allowLinkInCaption && targetPage.add_link_to_caption && !fanpageCaption.includes(wpResult.url)) {
         fanpageCaption += `\n\nFull story: ${wpResult.url}`;
       }
 

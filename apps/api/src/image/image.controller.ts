@@ -1,3 +1,4 @@
+import { ztteam_stripCaptionLinks } from '../common/ztteam_video_link.util';
 import { Controller, Get, Post, Put, Param, Body, Query, UseGuards, Sse, MessageEvent, Header, Delete, Request, UseInterceptors, UploadedFile, BadRequestException, Logger, Inject, forwardRef } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 /** @ts-ignore */
@@ -810,10 +811,16 @@ export class ZTTeamImageController {
     }
 
     const targetFbPageId = image.page.fb_page_id;
+    const absoluteVideoPath = image.video_url && image.page.post_format !== 'image'
+      ? path.join(ztteam_getStorageRoot(), image.video_url.replace(/^\/storage\/|^[/\\]+/, ''))
+      : null;
+    const publishVideo = !!absoluteVideoPath && fs.existsSync(absoluteVideoPath);
+    const shouldAttachLinkNow = !publishVideo && image.page.link_mode === 'instant';
     let description = image.ai_caption || image.wp_post_title || '';
-    let trackingLinkManual = '';
-    
-    if (image.wp_post_url) {
+
+    if (!shouldAttachLinkNow) {
+      description = ztteam_stripCaptionLinks(description);
+    } else if (image.wp_post_url && image.page.add_link_to_caption) {
       const slugify = (text: string) => {
         if (!text) return '';
         return text.toString().toLowerCase()
@@ -826,98 +833,29 @@ export class ZTTeamImageController {
       }) as any;
       const utmMedium = slugify(pageData?.fb_account?.name || 'account');
       const utmCampaign = slugify(pageData?.name || 'page');
-      trackingLinkManual = `${image.wp_post_url}${image.wp_post_url.includes('?') ? '&' : '?'}utm_source=image&utm_medium=${utmMedium}&utm_campaign=${utmCampaign}`;
+      const trackingLinkManual = `${image.wp_post_url}${image.wp_post_url.includes('?') ? '&' : '?'}utm_source=image&utm_medium=${utmMedium}&utm_campaign=${utmCampaign}`;
       
-      if (image.page?.add_link_to_caption) {
-        const prefixes = [
-          '👉 Discover more here:',
-          '🔥 Read the full story:',
-          '📌 Check out the details:',
-          '👇 Full article link:',
-          '🔗 Learn more at:'
-        ];
-        const prefix = prefixes[Math.floor(Math.random() * prefixes.length)];
-        description = `${prefix} ${trackingLinkManual}\n\n${description}`;
-      }
+      const prefixes = [
+        '👉 Discover more here:',
+        '🔥 Read the full story:',
+        '📌 Check out the details:',
+        '👇 Full article link:',
+        '🔗 Learn more at:'
+      ];
+      const prefix = prefixes[Math.floor(Math.random() * prefixes.length)];
+      description = `${prefix} ${trackingLinkManual}\n\n${description}`;
     }
 
     let fbPostId: string;
-    const pageFormat = image.page?.post_format || 'reel';
-
+    let fbVideoId: string | null = null;
     try {
-    /** ZTTeam: Tuân thủ tuyệt đối cấu hình Kiểu bài đăng chính trên Fanpage (post_format) */
-    if (pageFormat === 'reel') {
-      /** Cấu hình: Nếu chọn reel thì đăng reel, nếu bài chuẩn bị đăng ko có reel thì đăng ảnh (đảm bảo phải có bài để đăng) */
-      if (image.video_url) {
-        let absoluteVideoPath = '';
-        if (image.video_url.startsWith('/storage/')) {
-          absoluteVideoPath = path.join(ztteam_getStorageRoot(), image.video_url.replace(/^\/storage\//, ''));
-        } else {
-          absoluteVideoPath = path.join(ztteam_getStorageRoot(), image.video_url.replace(/^[/\\]+/, ''));
-        }
-
-        if (fs.existsSync(absoluteVideoPath)) {
-          const response = await this.facebookService.ztteam_publishReel(
-            targetFbPageId,
-            absoluteVideoPath,
-            description
-          );
-          fbPostId = response.id;
-        } else {
-          /** Nếu file video không tìm thấy trên server -> fallback đăng Ảnh */
-          fbPostId = await this.facebookService.ztteam_publishPhoto(
-            targetFbPageId,
-            absoluteImagePath,
-            description
-          );
-        }
+      if (publishVideo && absoluteVideoPath) {
+        const response = await this.facebookService.ztteam_publishReel(targetFbPageId, absoluteVideoPath, description);
+        fbPostId = response.post_id;
+        fbVideoId = response.id;
       } else {
-        /** Bài chưa tạo video Reel -> Fallback đăng Ảnh để đảm bảo luôn có bài xuất bản */
-        fbPostId = await this.facebookService.ztteam_publishPhoto(
-          targetFbPageId,
-          absoluteImagePath,
-          description
-        );
+        fbPostId = await this.facebookService.ztteam_publishPhoto(targetFbPageId, absoluteImagePath, description);
       }
-    } else if (pageFormat === 'image') {
-      /** Cấu hình: Nếu chọn ảnh thì chắc chắn phải đăng ảnh */
-      fbPostId = await this.facebookService.ztteam_publishPhoto(
-        targetFbPageId,
-        absoluteImagePath,
-        description
-      );
-    } else {
-      /** Cấu hình: Xen kẽ (Mixed) - Trường hợp bài có video thì đăng Reel, ko có video thì vẫn đăng Ảnh */
-      if (image.video_url) {
-        let absoluteVideoPath = '';
-        if (image.video_url.startsWith('/storage/')) {
-          absoluteVideoPath = path.join(ztteam_getStorageRoot(), image.video_url.replace(/^\/storage\//, ''));
-        } else {
-          absoluteVideoPath = path.join(ztteam_getStorageRoot(), image.video_url.replace(/^[/\\]+/, ''));
-        }
-
-        if (fs.existsSync(absoluteVideoPath)) {
-          const response = await this.facebookService.ztteam_publishReel(
-            targetFbPageId,
-            absoluteVideoPath,
-            description
-          );
-          fbPostId = response.id;
-        } else {
-          fbPostId = await this.facebookService.ztteam_publishPhoto(
-            targetFbPageId,
-            absoluteImagePath,
-            description
-          );
-        }
-      } else {
-        fbPostId = await this.facebookService.ztteam_publishPhoto(
-          targetFbPageId,
-          absoluteImagePath,
-          description
-        );
-      }
-    }
     } catch (fbErr: any) {
       const extracted = ztteam_extractErrorMessage(fbErr);
       const friendlyVi = ztteam_translateErrorVi(extracted);
@@ -933,9 +871,9 @@ export class ZTTeamImageController {
       throw new BadRequestException(`${friendlyVi} (${extracted})`);
     }
 
-    /** ZTTeam: Ngay khi dang thanh cong, gan link vao comment luon theo chuan tin tuc */
     let hookCommentId: string | null = null;
-    if (fbPostId && (image.wp_post_url || image.ai_first_comment)) {
+    let linkInjected = false;
+    if (shouldAttachLinkNow && fbPostId && (image.wp_post_url || image.ai_first_comment)) {
       try {
         const newsComment = ztteam_getNewsComment(image.wp_post_url, image.ai_first_comment);
         if (newsComment) {
@@ -947,6 +885,7 @@ export class ZTTeamImageController {
           hookCommentId = typeof commentRes === 'object' && commentRes?.id
             ? String(commentRes.id)
             : (typeof commentRes === 'string' ? commentRes : null);
+          linkInjected = true;
         }
       } catch (cmtErr: any) {
         this.logger.error(`Failed to post instant comment for image ${id}: ${cmtErr.message}`);
@@ -959,10 +898,16 @@ export class ZTTeamImageController {
         is_posted: true,
         posted_at: new Date(),
         fb_post_id: fbPostId,
+        fb_video_id: fbVideoId,
+        current_views: 0,
+        last_view_checked_at: null,
         status: 'POSTED',
         comment_step: hookCommentId ? 2 : 0,
         hook_comment_id: hookCommentId,
         hook_comment_at: hookCommentId ? new Date() : null,
+        link_injected: linkInjected,
+        link_injected_at: linkInjected ? new Date() : null,
+        link_injected_type: linkInjected ? 'comment' : null,
       }
     });
 

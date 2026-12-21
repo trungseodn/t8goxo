@@ -7,7 +7,8 @@ import { EventEmitter2 } from '@nestjs/event-emitter';
 import { ztteam_getVideosPath, ztteam_getImagesPath, ztteam_getSourceOriginalsPath } from '../common/ztteam_storage.util';
 import * as path from 'path';
 import * as fs from 'fs';
-import { exec } from 'child_process';
+import { exec, execFile } from 'child_process';
+import sharp from 'sharp';
 import puppeteer from 'puppeteer';
 import axios from 'axios';
 
@@ -285,10 +286,22 @@ export class ZTTeamHookVideoService {
   private renderQueuePromise: Promise<any> = Promise.resolve();
   private queueLength = 0;
 
-  /**
-   * ZTTeam: Render video Reel 10s siêu sắc nét từ hình ảnh Hook hoặc Text Story kính mờ Frosted Glass
-   * Đi qua hàng đợi tuần tự (FIFO Queue) an toàn
-   */
+  private async ztteam_getAudioSlice(audioPath: string, duration: number) {
+    const totalDuration = await new Promise<number>((resolve) => {
+      execFile('ffprobe', [
+        '-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', audioPath,
+      ], { timeout: 10000 }, (error, stdout) => {
+        const seconds = Number(stdout.trim());
+        resolve(!error && Number.isFinite(seconds) ? seconds : 0);
+      });
+    });
+    const maxStart = Math.max(0, totalDuration - duration - 0.25);
+    return {
+      startSec: Math.floor(Math.random() * maxStart * 100) / 100,
+      loopArg: totalDuration < duration + 0.25 ? '-stream_loop -1 ' : '',
+    };
+  }
+
   async ztteam_renderHookVideo(
     imageId: string,
     options?: { bgmFilename?: string; forceRegenHook?: boolean; videoEngine?: string }
@@ -449,6 +462,13 @@ export class ZTTeamHookVideoService {
           pGap = 12;
         }
 
+        const backgroundPhoto = sourceImagePath
+          ? await sharp(sourceImagePath).rotate().resize(600, 1066, { fit: 'cover' }).jpeg().toBuffer()
+            .then((buffer) => `url(data:image/jpeg;base64,${buffer.toString('base64')})`)
+            .catch(() => '')
+          : '';
+        const splitIndex = Math.max(1, Math.ceil(storyData.paragraphs.length / 2));
+
         const htmlContent = `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -475,7 +495,9 @@ export class ZTTeamHookVideoService {
       left: 0;
       width: 1080px;
       height: 1920px;
-      background: ${theme.bgGradient};
+      background: ${backgroundPhoto
+        ? `linear-gradient(180deg, rgba(2, 5, 9, 0.35), rgba(2, 5, 9, 0.82)), ${backgroundPhoto} center / cover`
+        : theme.bgGradient};
       z-index: 1;
     }
 
@@ -531,12 +553,12 @@ export class ZTTeamHookVideoService {
       pointer-events: none;
     }
 
-    /** CỤM FANPAGE HEADER NẰM TRỰC TIẾP TRÊN NỀN */
+    /** CỤM FANPAGE HEADER NẰM TRONG REELS SAFE ZONE (CHỪA LỀ PHẢI 150px TRÁNH NÚT REELS) */
     .external-header {
       position: absolute;
       top: 68px;
-      left: 60px;
-      width: 960px;
+      left: 52px;
+      width: 874px;
       display: flex;
       align-items: center;
       gap: 16px;
@@ -577,7 +599,7 @@ export class ZTTeamHookVideoService {
     .header-meta {
       display: flex;
       flex-direction: column;
-      gap: 2px;
+      gap: 4px;
     }
 
     .page-name-row {
@@ -586,40 +608,32 @@ export class ZTTeamHookVideoService {
       gap: 10px;
     }
 
-    /** TÊN FANPAGE ĐƯỢC LÀM MỜ BLUR ĐÚNG CHUẨN VIRAL CENSOR */
-    .page-name-blurred {
+    .page-name-clean {
       font-family: 'Montserrat', sans-serif;
-      font-size: 27px;
+      font-size: 28px;
       font-weight: 800;
       color: #ffffff;
       letter-spacing: -0.3px;
       line-height: 1.15;
-      filter: blur(5px);
-      user-select: none;
     }
 
-    .verified-icon {
-      width: 20px;
-      height: 20px;
-      flex-shrink: 0;
+    .page-accent-pill {
+      width: 48px;
+      height: 3px;
+      border-radius: 99px;
+      background: ${theme.hookColor};
+      opacity: 0.85;
     }
 
-    .post-submeta {
-      font-family: 'Montserrat', sans-serif;
-      font-size: 18px;
-      font-weight: 500;
-      color: #94a3b8;
-      letter-spacing: -0.2px;
-    }
-
-    /** THẺ BÀI VIẾT KÍNH MỜ (FROSTED GLASS) CAO 1575px, ĐÁY CHỈ CHỪA ĐÚNG ~10% (190px) */
+    /** THẺ BÀI VIẾT KÍNH MỜ (FROSTED GLASS) CHUẨN REELS SAFE ZONE (CHỪA PHẢI 154px, ĐÁY 285px) */
     .glass-card-wrapper {
       position: absolute;
-      top: 155px;
-      left: 60px;
-      width: 960px;
-      height: 1575px;
+      top: 160px;
+      left: 52px;
+      width: 874px;
+      height: 1475px;
       z-index: 10;
+      overflow: hidden;
     }
 
     .glass-card {
@@ -631,7 +645,7 @@ export class ZTTeamHookVideoService {
       border-radius: 36px;
       border: ${theme.cardBorder};
       box-shadow: ${theme.cardGlow}, inset 0 1px 2px rgba(255, 255, 255, 0.18);
-      padding: 40px 46px 34px 46px;
+      padding: 36px 40px 30px 40px;
       display: flex;
       flex-direction: column;
       justify-content: space-between;
@@ -645,11 +659,11 @@ export class ZTTeamHookVideoService {
     /** TIÊU ĐỀ MỞ MÀN CÂU CHUYỆN (VÀNG KIM NỔI BẬT) */
     .story-hook {
       font-family: 'Barlow Condensed', sans-serif;
-      font-size: 44px;
+      font-size: 42px;
       font-weight: 700;
       color: ${theme.hookColor};
-      line-height: 1.20;
-      margin-bottom: 18px;
+      line-height: 1.18;
+      margin-bottom: 16px;
       letter-spacing: -0.2px;
       text-shadow: 0 0 16px rgba(245, 158, 11, 0.4);
     }
@@ -659,11 +673,12 @@ export class ZTTeamHookVideoService {
       display: flex;
       flex-direction: column;
       gap: ${pGap}px;
+      overflow-wrap: anywhere;
     }
 
     .story-p {
       font-family: 'Barlow Condensed', sans-serif;
-      font-size: ${fontSize}px;
+      font-size: ${Math.max(29, fontSize - 1.5)}px;
       font-weight: 600;
       line-height: ${lineHeight};
       color: ${theme.textColor};
@@ -678,22 +693,30 @@ export class ZTTeamHookVideoService {
       text-shadow: 0 0 12px rgba(245, 158, 11, 0.45);
     }
 
-    /** NÚT KÊU GỌI HÀNH ĐỘNG CLIFFHANGER */
-    .cta-row {
-      display: flex;
-      justify-content: flex-end;
-      align-items: center;
-      width: 100%;
-      padding-top: 12px;
+    /** CHẾ ĐỘ CHỤP STAGE 0: ẨN NỬA SAU ĐỂ HIỆN DẦN THEO NHỊP ĐỌC */
+    body.capture-stage-0 .stage-late {
+      visibility: hidden !important;
     }
 
-    .cta-text {
-      font-family: 'Barlow Condensed', sans-serif;
-      font-size: 37px;
-      font-weight: 700;
-      color: ${theme.ctaColor};
-      text-shadow: 0 0 18px rgba(56, 189, 248, 0.7);
-      letter-spacing: 0.3px;
+    /** CHẾ ĐỘ CHỤP STAGE 1: NỀN TRONG SUỐT, CHỈ GIỮ NỬA SAU + CTA */
+    body.capture-stage-1 {
+      background: transparent !important;
+    }
+    body.capture-stage-1 .bg-canvas,
+    body.capture-stage-1 .aura-1,
+    body.capture-stage-1 .aura-2,
+    body.capture-stage-1 .aura-3,
+    body.capture-stage-1 .noise-grid,
+    body.capture-stage-1 .external-header,
+    body.capture-stage-1 .stage-early {
+      visibility: hidden !important;
+    }
+    body.capture-stage-1 .glass-card {
+      background: transparent !important;
+      border-color: transparent !important;
+      box-shadow: none !important;
+      backdrop-filter: none !important;
+      -webkit-backdrop-filter: none !important;
     }
   </style>
 </head>
@@ -704,7 +727,6 @@ export class ZTTeamHookVideoService {
   <div class="aura-3"></div>
   <div class="noise-grid"></div>
 
-  <!-- HEADER FANPAGE (VỚI TÊN FANPAGE ĐƯỢC LÀM MỜ BLUR NHƯ ẢNH MẪU VIRAL) -->
   <div class="external-header">
     <div class="avatar-wrapper">
       ${pageAvatarDataUri 
@@ -714,27 +736,22 @@ export class ZTTeamHookVideoService {
     </div>
     <div class="header-meta">
       <div class="page-name-row">
-        <span class="page-name-blurred">${pageName}</span>
-        <svg class="verified-icon" viewBox="0 0 24 24" fill="none">
-          <circle cx="12" cy="12" r="10" fill="${theme.verifiedColor}"/>
-          <path d="M7.5 12L10.5 15L16.5 9" stroke="#ffffff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
-        </svg>
+        <span class="page-name-clean">${pageName}</span>
       </div>
-      <span class="post-submeta">4 hours ago • A Text Story • facebook.com</span>
+      <div class="page-accent-pill"></div>
     </div>
   </div>
 
-  <!-- THẺ BÀI VIẾT KÍNH MỜ FROSTED GLASS CAO 1575px - CHỈ TRỐNG ĐÚNG 10% Ở ĐÁY -->
   <div class="glass-card-wrapper">
     <div class="glass-card">
       <div class="card-top-content">
-        <div class="story-hook">${storyData.hookQuote}</div>
+        <div class="story-hook stage-early">${storyData.hookQuote}</div>
         <div class="story-body">
-          ${storyData.paragraphs.map(p => `<p class="story-p">${p}</p>`).join('\n          ')}
+          ${storyData.paragraphs.map((p, idx) => {
+            const cls = idx < splitIndex ? 'story-p stage-early' : 'story-p stage-late';
+            return `<p class="${cls}">${p}</p>`;
+          }).join('\n          ')}
         </div>
-      </div>
-      <div class="cta-row">
-        <div class="cta-text">Continue Reading...</div>
       </div>
     </div>
   </div>
@@ -758,17 +775,38 @@ export class ZTTeamHookVideoService {
         await page.setViewport({ width: 1080, height: 1920, deviceScaleFactor: 1 });
         await page.setContent(htmlContent, { waitUntil: 'load' });
         await page.evaluateHandle('document.fonts.ready');
+        await page.evaluate(() => {
+          const card = document.querySelector<HTMLElement>('.glass-card')!;
+          const content = document.querySelector<HTMLElement>('.card-top-content')!;
+          const paragraphs = Array.from(content.querySelectorAll<HTMLElement>('.story-p'));
+          if (!paragraphs.length) return;
+          const available = card.clientHeight - 66;
+          let fontSize = parseFloat(getComputedStyle(paragraphs[0]).fontSize);
+          while (content.scrollHeight > available && fontSize > 24) {
+            fontSize -= 1;
+            paragraphs.forEach((paragraph) => { paragraph.style.fontSize = `${fontSize}px`; });
+          }
+        });
 
-        const framePngPath = path.join(tempDir, 'text_story_frame.png');
-        await page.screenshot({ path: framePngPath, omitBackground: false, type: 'png' });
+        const stage0PngPath = path.join(tempDir, 'text_story_stage0.png');
+        const stage1PngPath = path.join(tempDir, 'text_story_stage1.png');
+
+        /** Stage 0: Nền + Header + Hook + nửa đầu câu chuyện */
+        await page.evaluate(() => { document.body.className = 'capture-stage-0'; });
+        await page.screenshot({ path: stage0PngPath, omitBackground: false, type: 'png' });
+
+        /** Stage 1: Lớp trong suốt chỉ chứa nửa sau câu chuyện + CTA */
+        await page.evaluate(() => { document.body.className = 'capture-stage-1'; });
+        await page.screenshot({ path: stage1PngPath, omitBackground: true, type: 'png' });
+
         await browser.close();
         browser = null;
 
-        if (!fs.existsSync(framePngPath)) {
-          throw new Error('Lỗi Puppeteer: File text_story_frame.png không được tạo thành công.');
+        if (!fs.existsSync(stage0PngPath) || !fs.existsSync(stage1PngPath)) {
+          throw new Error('Lỗi Puppeteer: Không thể xuất các lớp frame Text Story.');
         }
 
-        const preferredBgm = options?.bgmFilename || imageRecord.page?.default_bgm || 'kiss_of_spring.mp4';
+        const preferredBgm = options?.bgmFilename || imageRecord.page?.default_bgm || null;
         const audioPath = this.bgmService.ztteam_resolveBgmPath(preferredBgm);
 
         const videosDir = ztteam_getVideosPath();
@@ -779,12 +817,16 @@ export class ZTTeamHookVideoService {
         const timestamp = Date.now();
         const outputFilename = `text_story_reel_${imageId}_${timestamp}.mp4`;
         const outputVideoPath = path.join(videosDir, outputFilename);
-        const duration = 10;
 
-        const ffmpegCmd = `ffmpeg -y -threads 2 -loop 1 -t ${duration} -i "${framePngPath}" -t ${duration} -i "${audioPath}" -filter_complex "[0:v]scale='1080*(1+0.025*t/${duration})':-1:eval=frame:flags=bicubic,crop=1080:1920:(in_w-1080)/2:(in_h-1920)/2[vout];[1:a]atrim=0:${duration},asetpts=PTS-STARTPTS,afade=t=in:st=0:d=0.5,afade=t=out:st=${duration - 1.5}:d=1.5,volume=0.85[aout]" -map "[vout]" -map "[aout]" -c:v libx264 -crf 20 -preset faster -pix_fmt yuv420p -r 30 -b:v 8M -maxrate 12M -bufsize 16M -c:a aac -b:a 192k -t ${duration} "${outputVideoPath}"`;
+        const duration = Math.min(60, Math.max(14, Math.ceil(wordCount / 5)));
+        const revealAt = Number((duration * 0.38).toFixed(2));
+        const { startSec, loopArg } = await this.ztteam_getAudioSlice(audioPath, duration);
+        const barColorHex = theme.hookColor.replace('#', '0x');
+
+        const ffmpegCmd = `ffmpeg -y -filter_complex_threads 2 -loop 1 -framerate 30 -t ${duration} -i "${stage0PngPath}" -loop 1 -framerate 30 -t ${duration} -i "${stage1PngPath}" ${loopArg}-ss ${startSec} -t ${duration + 1} -i "${audioPath}" -filter_complex "[1:v]format=rgba,fade=t=in:st=${revealAt}:d=0.55:alpha=1[s1];[0:v][s1]overlay=0:0:enable='gte(t,${revealAt})'[comp];color=c=${barColorHex}:s=1080x6:r=30:d=${duration}[bar];[comp][bar]overlay=x='-1080+1080*t/${duration}':y=0:shortest=1[vout];[2:a]atrim=duration=${duration},asetpts=PTS-STARTPTS,afade=t=in:st=0:d=0.5,afade=t=out:st=${(duration - 1.5).toFixed(2)}:d=1.5,volume=0.88[aout]" -map "[vout]" -map "[aout]" -c:v libx264 -threads 2 -profile:v high -level 4.1 -crf 19 -preset faster -pix_fmt yuv420p -r 30 -maxrate 10M -bufsize 20M -movflags +faststart -c:a aac -b:a 192k -t ${duration} "${outputVideoPath}"`;
 
         await new Promise<void>((resolve, reject) => {
-          exec(ffmpegCmd, { maxBuffer: 1024 * 1024 * 30 }, (error, stdout, stderr) => {
+          exec(ffmpegCmd, { maxBuffer: 1024 * 1024 * 30, timeout: 240000 }, (error, stdout, stderr) => {
             if (error) {
               const cleanStderr = (stderr || error.message || '').trim();
               const lines = cleanStderr.split('\n').map(l => l.trim()).filter(l => l.length > 0 && !l.startsWith('ffmpeg version') && !l.startsWith('built with') && !l.startsWith('configuration:'));
@@ -792,7 +834,7 @@ export class ZTTeamHookVideoService {
               this.logger.error(`FFmpeg text story render error: ${error.message}\n${cleanStderr}`);
               reject(new Error(actualError));
             } else {
-              this.logger.log(`FFmpeg text story render completed: ${outputFilename}`);
+              this.logger.log(`FFmpeg text story render completed (${duration}s, audioOffset=${startSec}s): ${outputFilename}`);
               resolve();
             }
           });
@@ -814,18 +856,16 @@ export class ZTTeamHookVideoService {
         this.eventEmitter.emit('image.updated', updated);
 
         try {
-          if (fs.existsSync(framePngPath)) fs.unlinkSync(framePngPath);
+          if (fs.existsSync(stage0PngPath)) fs.unlinkSync(stage0PngPath);
+          if (fs.existsSync(stage1PngPath)) fs.unlinkSync(stage1PngPath);
         } catch (e) { /** Bỏ qua */ }
 
         return { success: true, videoUrl };
       }
 
       /** =========================================================================
-       * NHÁNH 2: ĐỊNH DẠNG HOOK IMAGE REEL (ẢNH 2K + 3 ĐOẠN HOOK MONTSERRAT)
+       * NHÁNH 2: ĐỊNH DẠNG HOOK IMAGE REEL (ẢNH MÀU CHUYỂN ĐỘNG + 3 ĐOẠN HOOK HIỆN DẦN)
        * ========================================================================= */
-      const imageBase64 = fs.readFileSync(sourceImagePath).toString('base64');
-      const imageExt = path.extname(sourceImagePath).replace('.', '') || 'png';
-      const imageDataUri = `data:image/${imageExt};base64,${imageBase64}`;
 
       /** 3. Tạo kịch bản Hook 3 đoạn bám sát nội dung gốc bằng AI */
       let hookHtml = '';
@@ -836,26 +876,29 @@ export class ZTTeamHookVideoService {
         rawStory
       );
       hookHtml = aiResult.hookHtml;
+      const paragraphs: string[] = Array.isArray(aiResult.paragraphs) && aiResult.paragraphs.length > 0
+        ? aiResult.paragraphs
+        : [hookHtml];
 
-      /** 4. Tính toán Dynamic Typography dựa trên tổng số từ để căn chuẩn tuyệt đối */
+      /** 4. Tính toán Dynamic Typography chuẩn Reels Safe Zone (rộng 860px, chừa phải 164px & đáy 250px) */
       const plainText = hookHtml.replace(/<[^>]*>?/gm, '');
       const wordCount = plainText.trim().split(/\s+/).length;
 
-      let fontSize = 36;
-      let lineMarginBottom = 24;
-      let textLineHeight = 1.48;
+      let fontSize = 34;
+      let lineMarginBottom = 22;
+      let textLineHeight = 1.44;
 
       if (wordCount <= 65) {
-        fontSize = 38;
-        lineMarginBottom = 26;
-        textLineHeight = 1.5;
+        fontSize = 36;
+        lineMarginBottom = 24;
+        textLineHeight = 1.46;
       } else if (wordCount > 90) {
-        fontSize = 32;
-        lineMarginBottom = 20;
-        textLineHeight = 1.42;
+        fontSize = 30;
+        lineMarginBottom = 18;
+        textLineHeight = 1.38;
       }
 
-      /** 5. Xác định màu sắc cố định cho Fanpage nhận bài và Render Canvas qua Puppeteer */
+      /** 5. Xác định màu sắc cố định cho Fanpage nhận bài và Render Canvas đa lớp qua Puppeteer */
       const pageKey = imageRecord.page?.id || imageRecord.page?.name || imageRecord.page_id || '';
       const pal = ztteam_getPageReelPalette(pageKey);
       this.logger.log(`[Reel Theme] Fanpage "${imageRecord.page?.name || 'Mặc định'}" sử dụng bộ màu cố định: ${pal.name}`);
@@ -879,7 +922,7 @@ export class ZTTeamHookVideoService {
       position: relative;
     }
 
-    /** VÙNG TRÊN 40.5% (774px) TRONG SUỐT ĐỂ LỘ VIDEO KEN BURNS ZOOM BÊN DƯỚI */
+    /** VÙNG TRÊN 40.5% (774px) TRONG SUỐT ĐỂ LỘ VIDEO FULL-COLOR KEN BURNS BÊN DƯỚI */
     .top-transparent-window {
       position: absolute;
       top: 0;
@@ -899,39 +942,42 @@ export class ZTTeamHookVideoService {
       background: ${pal.background};
     }
 
-    /** KHUNG NỘI DUNG */
+    /** KHUNG NỘI DUNG CHUẨN REELS SAFE ZONE (LỀ TRÁI 56px, LỀ PHẢI 164px -> RỘNG 860px) */
     .content-container {
       position: absolute;
       top: 774px;
       left: 0;
       width: 1080px;
-      height: 1146px;
+      bottom: 240px;
+      overflow: hidden;
+      padding-left: 56px;
+      padding-right: 164px;
       display: flex;
       flex-direction: column;
-      align-items: center;
+      align-items: flex-start;
       z-index: 10;
     }
 
     /** FANPAGE HEADER */
     .fanpage-header-row {
-      width: 950px;
-      margin-top: 36px;
+      width: 860px;
+      margin-top: 30px;
       display: flex;
       align-items: center;
-      gap: 22px;
+      gap: 20px;
     }
 
     .fanpage-avatar {
-      width: 86px;
-      height: 86px;
+      width: 78px;
+      height: 78px;
       border-radius: 50%;
       background: ${pal.avatarGrad};
-      border: 3.5px solid ${pal.accentBorder};
+      border: 3px solid ${pal.accentBorder};
       box-shadow: 0 4px 18px rgba(0, 0, 0, 0.45);
       display: flex;
       align-items: center;
       justify-content: center;
-      font-size: 34px;
+      font-size: 32px;
       font-weight: 800;
       color: #ffffff;
       letter-spacing: -0.5px;
@@ -942,39 +988,41 @@ export class ZTTeamHookVideoService {
     .fanpage-meta {
       display: flex;
       flex-direction: column;
-      gap: 4px;
+      gap: 6px;
     }
 
     .fanpage-name {
-      font-size: 38px;
+      font-size: 34px;
       font-weight: 800;
       color: #ffffff;
       letter-spacing: -0.5px;
       line-height: 1.15;
     }
 
-    .fanpage-subtitle {
-      font-size: 22px;
-      font-weight: 500;
-      color: #8ea5b0;
-      line-height: 1.2;
+    .fanpage-accent-bar {
+      width: 56px;
+      height: 4px;
+      border-radius: 99px;
+      background: ${pal.accentBorder};
+      opacity: 0.9;
     }
 
     /** ĐƯỜNG KẺ CHỈ VÀNG MẠ THANH MẢNH TRÊN */
     .gold-divider-top {
-      width: 950px;
+      width: 860px;
       height: 2px;
-      margin-top: 24px;
-      margin-bottom: 26px;
-      background: linear-gradient(90deg, rgba(243,195,91,0.15) 0%, ${pal.accentBorder} 20%, ${pal.accentBorder} 80%, rgba(243,195,91,0.15) 100%);
-      box-shadow: 0 0 10px rgba(243, 195, 91, 0.3);
+      margin-top: 20px;
+      margin-bottom: 22px;
+      background: linear-gradient(90deg, ${pal.accentBorder} 0%, ${pal.accentBorder} 75%, rgba(243,195,91,0.12) 100%);
+      box-shadow: 0 0 10px rgba(243, 195, 91, 0.25);
     }
 
-    /** HOOK BODY TYPOGRAPHY (MONTSERRAT 36px CĂN TRÁI) */
+    /** HOOK BODY TYPOGRAPHY (MONTSERRAT CĂN TRÁI TRONG SAFE ZONE) */
     .hook-body {
-      width: 950px;
+      width: 860px;
       display: flex;
       flex-direction: column;
+      overflow-wrap: anywhere;
     }
 
     .hook-p {
@@ -1000,17 +1048,32 @@ export class ZTTeamHookVideoService {
 
     /** ĐƯỜNG KẺ CHỈ VÀNG MẠ THANH MẢNH DƯỚI */
     .gold-divider-bottom {
-      width: 950px;
+      width: 860px;
       height: 2px;
-      margin-top: 6px;
-      background: linear-gradient(90deg, rgba(243,195,91,0.15) 0%, ${pal.accentBorder} 20%, ${pal.accentBorder} 80%, rgba(243,195,91,0.15) 100%);
-      box-shadow: 0 0 10px rgba(243, 195, 91, 0.3);
+      margin-top: 16px;
+      background: linear-gradient(90deg, ${pal.accentBorder} 0%, ${pal.accentBorder} 75%, rgba(243,195,91,0.12) 100%);
+      box-shadow: 0 0 10px rgba(243, 195, 91, 0.25);
     }
 
-    /** KHOẢNG ĐỆM TRÁNH NÚT REELS UI FACEBOOK */
-    .reels-ui-bottom-spacer {
-      height: 180px;
-      width: 100%;
+    body.stage-0 .stage-1-el,
+    body.stage-0 .stage-2-el {
+      visibility: hidden !important;
+    }
+
+    body.stage-1 .section-bottom-seamless,
+    body.stage-1 .fanpage-header-row,
+    body.stage-1 .gold-divider-top,
+    body.stage-1 .stage-0-el,
+    body.stage-1 .stage-2-el {
+      visibility: hidden !important;
+    }
+
+    body.stage-2 .section-bottom-seamless,
+    body.stage-2 .fanpage-header-row,
+    body.stage-2 .gold-divider-top,
+    body.stage-2 .stage-0-el,
+    body.stage-2 .stage-1-el {
+      visibility: hidden !important;
     }
   </style>
 </head>
@@ -1026,18 +1089,20 @@ export class ZTTeamHookVideoService {
         }
       <div class="fanpage-meta">
         <div class="fanpage-name">${pageName}</div>
-        <div class="fanpage-subtitle">Facebook Creator • Viral Stories</div>
+        <div class="fanpage-accent-bar"></div>
       </div>
     </div>
 
     <div class="gold-divider-top"></div>
 
     <div class="hook-body">
-      ${aiResult.paragraphs.map(p => `<p class="hook-p">${p}</p>`).join('\n      ')}
+      ${paragraphs.map((p, idx) => {
+        const stageCls = idx === 0 ? 'stage-0-el' : (idx === 1 ? 'stage-1-el' : 'stage-2-el');
+        return `<p class="hook-p ${stageCls}">${p}</p>`;
+      }).join('\n      ')}
     </div>
 
-    <div class="gold-divider-bottom"></div>
-    <div class="reels-ui-bottom-spacer"></div>
+    <div class="gold-divider-bottom ${paragraphs.length >= 3 ? 'stage-2-el' : (paragraphs.length === 2 ? 'stage-1-el' : 'stage-0-el')}"></div>
   </div>
 </body>
 </html>`;
@@ -1059,21 +1124,51 @@ export class ZTTeamHookVideoService {
       await page.setViewport({ width: 1080, height: 1920, deviceScaleFactor: 1 });
       await page.setContent(htmlContent, { waitUntil: 'load' });
       await page.evaluateHandle('document.fonts.ready');
+      await page.evaluate(() => {
+        const container = document.querySelector<HTMLElement>('.content-container')!;
+        const body = document.querySelector<HTMLElement>('.hook-body')!;
+        const paragraphs = Array.from(body.querySelectorAll<HTMLElement>('.hook-p'));
+        if (!paragraphs.length) return;
+        const available = container.getBoundingClientRect().bottom - body.getBoundingClientRect().top - 20;
+        let fontSize = parseFloat(getComputedStyle(paragraphs[0]).fontSize);
+        while (body.scrollHeight > available && fontSize > 24) {
+          fontSize -= 1;
+          paragraphs.forEach((paragraph) => { paragraph.style.fontSize = `${fontSize}px`; });
+        }
+      });
 
-      const overlayPngPath = path.join(tempDir, 'frame_overlay.png');
-      await page.screenshot({ path: overlayPngPath, omitBackground: true, type: 'png' });
+      const hasStage1 = paragraphs.length >= 2;
+      const hasStage2 = paragraphs.length >= 3;
+
+      const stage0PngPath = path.join(tempDir, 'frame_overlay_stage0.png');
+      const stage1PngPath = path.join(tempDir, 'frame_overlay_stage1.png');
+      const stage2PngPath = path.join(tempDir, 'frame_overlay_stage2.png');
+
+      /** Chụp lớp nền + Header + Đoạn Hook 1 (hiện ngay từ giây 0) */
+      await page.evaluate(() => { document.body.className = 'stage-0'; });
+      await page.screenshot({ path: stage0PngPath, omitBackground: true, type: 'png' });
+
+      if (hasStage1) {
+        await page.evaluate(() => { document.body.className = 'stage-1'; });
+        await page.screenshot({ path: stage1PngPath, omitBackground: true, type: 'png' });
+      }
+      if (hasStage2) {
+        await page.evaluate(() => { document.body.className = 'stage-2'; });
+        await page.screenshot({ path: stage2PngPath, omitBackground: true, type: 'png' });
+      }
+
       await browser.close();
       browser = null;
 
-      if (!fs.existsSync(overlayPngPath)) {
-        throw new Error('Lỗi Puppeteer: File frame_overlay.png không được tạo thành công.');
+      if (!fs.existsSync(stage0PngPath)) {
+        throw new Error('Lỗi Puppeteer: File frame_overlay_stage0.png không được tạo thành công.');
       }
 
-      /** 6. Lấy file nhạc nền BGM từ thư viện */
+      /** 6. Lấy file nhạc nền BGM và cắt đoạn ngẫu nhiên chống trùng Audio Fingerprint */
       const preferredBgm = options?.bgmFilename || imageRecord.page?.default_bgm;
       const audioPath = this.bgmService.ztteam_resolveBgmPath(preferredBgm);
 
-      /** 7. Render Video bằng FFmpeg với Cinematic Ken Burns Zoom (1.0 -> 1.035) & Ảnh chuyển đen trắng nghệ thuật */
+      /** 7. Render Video FULL-COLOR Ken Burns đa hướng + Hiện chữ theo nhịp + Thanh tiến trình */
       const videosDir = ztteam_getVideosPath();
       if (!fs.existsSync(videosDir)) {
         fs.mkdirSync(videosDir, { recursive: true });
@@ -1082,12 +1177,77 @@ export class ZTTeamHookVideoService {
       const timestamp = Date.now();
       const outputFilename = `hook_reel_${imageId}_${timestamp}.mp4`;
       const outputVideoPath = path.join(videosDir, outputFilename);
-      const duration = 10;
 
-      const ffmpegCmd = `ffmpeg -y -threads 2 -loop 1 -t ${duration} -i "${sourceImagePath}" -loop 1 -t ${duration} -i "${overlayPngPath}" -t ${duration} -i "${audioPath}" -filter_complex "[0:v]hue=s=0,eq=contrast=1.05,scale=1080:774:force_original_aspect_ratio=increase,crop=1080:774:(in_w-1080)/2:(in_h-774)/2,scale='1080*(1+0.035*t/${duration})':-1:eval=frame:flags=bicubic,crop=1080:774:(in_w-1080)/2:(in_h-774)/2[fg];color=c=#011114:s=1080x1920:d=${duration}[base];[base][fg]overlay=0:0[with_img];[with_img][1:v]overlay=0:0[vout];[2:a]atrim=0:${duration},asetpts=PTS-STARTPTS,afade=t=in:st=0:d=0.4,afade=t=out:st=${duration - 1.5}:d=1.5,volume=0.9[aout]" -map "[vout]" -map "[aout]" -c:v libx264 -crf 20 -preset faster -pix_fmt yuv420p -r 30 -b:v 8M -maxrate 12M -bufsize 16M -c:a aac -b:a 192k -t ${duration} "${outputVideoPath}"`;
+      const duration = Math.min(20, Math.max(11, Math.ceil(wordCount / 5.5)));
+      const { startSec, loopArg } = await this.ztteam_getAudioSlice(audioPath, duration);
+
+      const motionVariant = Math.floor(Math.random() * 4);
+      const frames = duration * 30;
+      const progress = `on/${frames - 1}`;
+      const zoom = [
+        `1+0.14*${progress}`,
+        `1.14-0.14*${progress}`,
+        `1.12+0.05*${progress}`,
+        `1.12+0.05*${progress}`,
+      ][motionVariant];
+      const pan = ['0.5', '0.5', progress, `(1-${progress})`][motionVariant];
+      const kenBurnsFilter = `zoompan=z='${zoom}':x='(iw-iw/zoom)*${pan}':y='(ih-ih/zoom)/2':d=${frames}:s=1080x774:fps=30`;
+
+      const stage1At = Number((duration * 0.22).toFixed(2));
+      const stage2At = Number((duration * 0.48).toFixed(2));
+      const barColorHex = pal.accentBorder.replace('#', '0x');
+
+      /** Xây dựng danh sách input và filter_complex linh hoạt theo số đoạn văn */
+      const inputArgs: string[] = [
+        `-i "${sourceImagePath}"`,
+        `-loop 1 -framerate 30 -t ${duration} -i "${stage0PngPath}"`,
+      ];
+      let nextIdx = 2;
+      let stage1Idx = -1;
+      let stage2Idx = -1;
+
+      if (hasStage1) {
+        inputArgs.push(`-loop 1 -framerate 30 -t ${duration} -i "${stage1PngPath}"`);
+        stage1Idx = nextIdx++;
+      }
+      if (hasStage2) {
+        inputArgs.push(`-loop 1 -framerate 30 -t ${duration} -i "${stage2PngPath}"`);
+        stage2Idx = nextIdx++;
+      }
+
+      inputArgs.push(`${loopArg}-ss ${startSec} -t ${duration + 1} -i "${audioPath}"`);
+      const audioIdx = nextIdx;
+
+      const filterParts: string[] = [
+        `[0:v]eq=contrast=1.08:saturation=1.18:brightness=0.02,unsharp=5:5:0.45:5:5:0.0,scale=2160:1548:force_original_aspect_ratio=increase,crop=2160:1548,${kenBurnsFilter}[fg]`,
+        `color=c=#011114:s=1080x1920:r=30:d=${duration}[base]`,
+        `[base][fg]overlay=0:0[with_img]`,
+        `[with_img][1:v]overlay=0:0[s0]`,
+      ];
+
+      let lastVideoLabel = 's0';
+      if (hasStage1 && stage1Idx >= 0) {
+        filterParts.push(`[${stage1Idx}:v]format=rgba,fade=t=in:st=${stage1At}:d=0.45:alpha=1[p1]`);
+        filterParts.push(`[${lastVideoLabel}][p1]overlay=0:0:enable='gte(t,${stage1At})'[s1]`);
+        lastVideoLabel = 's1';
+      }
+      if (hasStage2 && stage2Idx >= 0) {
+        filterParts.push(`[${stage2Idx}:v]format=rgba,fade=t=in:st=${stage2At}:d=0.45:alpha=1[p2]`);
+        filterParts.push(`[${lastVideoLabel}][p2]overlay=0:0:enable='gte(t,${stage2At})'[s2]`);
+        lastVideoLabel = 's2';
+      }
+
+      /** Thanh tiến trình đọc trượt mượt trên đường ranh giới ảnh/chữ (y=770) */
+      filterParts.push(`color=c=${barColorHex}:s=1080x6:r=30:d=${duration}[bar]`);
+      filterParts.push(`[${lastVideoLabel}][bar]overlay=x='-1080+1080*t/${duration}':y=770:shortest=1[vout]`);
+
+      /** Nhạc nền bắt đầu từ vị trí ngẫu nhiên trong bản nhạc. */
+      filterParts.push(`[${audioIdx}:a]atrim=duration=${duration},asetpts=PTS-STARTPTS,afade=t=in:st=0:d=0.45,afade=t=out:st=${(duration - 1.5).toFixed(2)}:d=1.5,volume=0.88[aout]`);
+
+      const ffmpegCmd = `ffmpeg -y -filter_complex_threads 2 ${inputArgs.join(' ')} -filter_complex "${filterParts.join(';')}" -map "[vout]" -map "[aout]" -c:v libx264 -threads 2 -profile:v high -level 4.1 -crf 19 -preset faster -pix_fmt yuv420p -r 30 -maxrate 10M -bufsize 20M -movflags +faststart -c:a aac -b:a 192k -t ${duration} "${outputVideoPath}"`;
 
       await new Promise<void>((resolve, reject) => {
-        exec(ffmpegCmd, { maxBuffer: 1024 * 1024 * 30 }, (error, stdout, stderr) => {
+        exec(ffmpegCmd, { maxBuffer: 1024 * 1024 * 30, timeout: 240000 }, (error, stdout, stderr) => {
           if (error) {
             const cleanStderr = (stderr || error.message || '').trim();
             const lines = cleanStderr.split('\n').map(l => l.trim()).filter(l => l.length > 0 && !l.startsWith('ffmpeg version') && !l.startsWith('built with') && !l.startsWith('configuration:'));
@@ -1095,7 +1255,7 @@ export class ZTTeamHookVideoService {
             this.logger.error(`FFmpeg render error: ${error.message}\n${cleanStderr}`);
             reject(new Error(actualError));
           } else {
-            this.logger.log(`FFmpeg render completed: ${outputFilename}`);
+            this.logger.log(`FFmpeg hook reel completed (${duration}s, motion=${motionVariant}, audioOffset=${startSec}s): ${outputFilename}`);
             resolve();
           }
         });
@@ -1117,9 +1277,11 @@ export class ZTTeamHookVideoService {
 
       this.eventEmitter.emit('image.updated', updated);
 
-      /** Dọn dẹp frame tạm */
+      /** Dọn dẹp các frame tạm */
       try {
-        if (fs.existsSync(overlayPngPath)) fs.unlinkSync(overlayPngPath);
+        if (fs.existsSync(stage0PngPath)) fs.unlinkSync(stage0PngPath);
+        if (fs.existsSync(stage1PngPath)) fs.unlinkSync(stage1PngPath);
+        if (fs.existsSync(stage2PngPath)) fs.unlinkSync(stage2PngPath);
       } catch (e) {
         /** Bỏ qua */
       }

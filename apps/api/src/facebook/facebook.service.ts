@@ -1,3 +1,6 @@
+import { createReadStream } from 'node:fs';
+import { stat } from 'node:fs/promises';
+import { ZTTEAM_VIDEO_LINK_VIEW_THRESHOLD, ztteam_stripCaptionLinks } from '../common/ztteam_video_link.util';
 import { Injectable, Logger, BadRequestException } from '@nestjs/common';
 import { HttpService } from '@nestjs/axios';
 import { PrismaService } from '../prisma/prisma.service';
@@ -819,10 +822,10 @@ export class ZTTeamFacebookService {
       auto_publish_enabled: page.auto_publish_enabled,
       add_link_to_caption: page.add_link_to_caption,
       add_link_to_comment: page.add_link_to_comment,
-      link_mode: (page as any).link_mode || 'instant',
-      link_view_threshold: (page as any).link_view_threshold !== undefined ? (page as any).link_view_threshold : 1000,
+      link_mode: (page as any).link_mode || 'view_threshold',
+      link_view_threshold: ZTTEAM_VIDEO_LINK_VIEW_THRESHOLD,
       link_target_placement: (page as any).link_target_placement || 'comment',
-      link_fallback_after_hours: (page as any).link_fallback_after_hours !== undefined ? (page as any).link_fallback_after_hours : 12,
+      link_fallback_after_hours: 0,
       schedule_mode: page.schedule_mode,
       schedule_fixed_times: page.schedule_fixed_times,
       schedule_immediate_gap_minutes: page.schedule_immediate_gap_minutes,
@@ -883,10 +886,10 @@ export class ZTTeamFacebookService {
       auto_publish_enabled: config.auto_publish_enabled !== undefined ? config.auto_publish_enabled : true,
       add_link_to_caption: config.add_link_to_caption,
       add_link_to_comment: config.add_link_to_comment,
-      link_mode: config.link_mode !== undefined ? config.link_mode : 'instant',
-      link_view_threshold: config.link_view_threshold !== undefined ? Number(config.link_view_threshold) : 1000,
+      link_mode: config.link_mode !== undefined ? config.link_mode : 'view_threshold',
+      link_view_threshold: ZTTEAM_VIDEO_LINK_VIEW_THRESHOLD,
       link_target_placement: config.link_target_placement || 'comment',
-      link_fallback_after_hours: config.link_fallback_after_hours !== undefined ? Number(config.link_fallback_after_hours) : 12,
+      link_fallback_after_hours: 0,
       schedule_mode: config.schedule_mode,
       schedule_fixed_times: config.schedule_fixed_times,
       schedule_immediate_gap_minutes: config.schedule_immediate_gap_minutes,
@@ -1111,9 +1114,7 @@ export class ZTTeamFacebookService {
       defaultBgm,
       autoPublishEnabled,
       linkMode,
-      linkViewThreshold,
-      linkTargetPlacement,
-      linkFallbackAfterHours
+      linkTargetPlacement
     } = data;
 
     if (!pageIds || pageIds.length === 0) {
@@ -1194,15 +1195,11 @@ export class ZTTeamFacebookService {
       if (linkMode) {
         updateData.link_mode = linkMode;
       }
-      if (linkViewThreshold !== undefined) {
-        updateData.link_view_threshold = Number(linkViewThreshold);
-      }
       if (linkTargetPlacement) {
         updateData.link_target_placement = linkTargetPlacement;
       }
-      if (linkFallbackAfterHours !== undefined) {
-        updateData.link_fallback_after_hours = Number(linkFallbackAfterHours);
-      }
+      updateData.link_view_threshold = ZTTEAM_VIDEO_LINK_VIEW_THRESHOLD;
+      updateData.link_fallback_after_hours = 0;
 
       await this.prisma.ztteam_pages.update({
         where: { id: page.id },
@@ -1321,17 +1318,41 @@ export class ZTTeamFacebookService {
     }
 
     try {
-      const res = await firstValueFrom(
-        this.httpService.get(`https://graph.facebook.com/${this.API_VERSION}/${page.fb_page_id}/videos`, {
-          params: {
-            fields: 'id,views',
-            limit: 100,
-            access_token: page.page_token_encrypted,
-          },
-        })
-      );
-      const videos = res.data?.data || [];
-      return videos.reduce((sum: number, v: any) => sum + (Number(v.views) || 0), 0);
+      const [vidRes, reelsRes] = await Promise.allSettled([
+        firstValueFrom(
+          this.httpService.get(`https://graph.facebook.com/${this.API_VERSION}/${page.fb_page_id}/videos`, {
+            params: {
+              fields: 'id,views',
+              limit: 100,
+              access_token: page.page_token_encrypted,
+            },
+          })
+        ),
+        firstValueFrom(
+          this.httpService.get(`https://graph.facebook.com/${this.API_VERSION}/${page.fb_page_id}/video_reels`, {
+            params: {
+              fields: 'id,views,video_insights.metric(blue_reels_play_count){values}',
+              limit: 100,
+              access_token: page.page_token_encrypted,
+            },
+          })
+        ),
+      ]);
+
+      const mergedMap: Record<string, number> = {};
+      if (vidRes.status === 'fulfilled') {
+        for (const v of vidRes.value.data?.data || []) {
+          if (v.id) mergedMap[v.id] = Math.max(mergedMap[v.id] || 0, Number(v.views) || 0);
+        }
+      }
+      if (reelsRes.status === 'fulfilled') {
+        for (const r of reelsRes.value.data?.data || []) {
+          const plays = Number(r.video_insights?.data?.[0]?.values?.[0]?.value) || 0;
+          const v = Math.max(Number(r.views) || 0, plays);
+          if (r.id) mergedMap[r.id] = Math.max(mergedMap[r.id] || 0, v);
+        }
+      }
+      return Object.values(mergedMap).reduce((sum, n) => sum + n, 0);
     } catch (e: any) {
       this.logger.warn(`Lỗi lấy video views cho Fanpage ${page.name}: ${e.message}`);
       return 0;
@@ -1392,21 +1413,39 @@ export class ZTTeamFacebookService {
         );
       }
 
-      /** Lấy danh sách videos từ Facebook để có con số lượt xem (video views) chuẩn xác */
+      /** Lấy danh sách videos & video_reels từ Facebook để có con số lượt xem (video views) chuẩn xác */
       let videoViewsMap: Record<string, number> = {};
       try {
-        const videoRes = await firstValueFrom(
-          this.httpService.get(`https://graph.facebook.com/${this.API_VERSION}/${realFbPageId}/videos`, {
-            params: {
-              fields: 'id,views',
-              limit: 25,
-              access_token: page.page_token_encrypted
-            }
-          })
-        );
-        if (videoRes.data?.data) {
-          for (const v of videoRes.data.data) {
-            if (v.id) videoViewsMap[v.id] = v.views || 0;
+        const [videoRes, reelsRes] = await Promise.allSettled([
+          firstValueFrom(
+            this.httpService.get(`https://graph.facebook.com/${this.API_VERSION}/${realFbPageId}/videos`, {
+              params: {
+                fields: 'id,views',
+                limit: 25,
+                access_token: page.page_token_encrypted
+              }
+            })
+          ),
+          firstValueFrom(
+            this.httpService.get(`https://graph.facebook.com/${this.API_VERSION}/${realFbPageId}/video_reels`, {
+              params: {
+                fields: 'id,views,video_insights.metric(blue_reels_play_count){values}',
+                limit: 25,
+                access_token: page.page_token_encrypted
+              }
+            })
+          ),
+        ]);
+        if (videoRes.status === 'fulfilled' && videoRes.value.data?.data) {
+          for (const v of videoRes.value.data.data) {
+            if (v.id) videoViewsMap[v.id] = Math.max(videoViewsMap[v.id] || 0, Number(v.views) || 0);
+          }
+        }
+        if (reelsRes.status === 'fulfilled' && reelsRes.value.data?.data) {
+          for (const r of reelsRes.value.data.data) {
+            const plays = Number(r.video_insights?.data?.[0]?.values?.[0]?.value) || 0;
+            const v = Math.max(Number(r.views) || 0, plays);
+            if (r.id) videoViewsMap[r.id] = Math.max(videoViewsMap[r.id] || 0, v);
           }
         }
       } catch (e: any) {
@@ -1554,44 +1593,100 @@ export class ZTTeamFacebookService {
     }
   }
 
-  /**
-   * Publish a generated Reel to the Fanpage
-   */
+  /** Publish a local video through the Reels Publishing API. */
   async ztteam_publishReel(pageId: string, videoPath: string, description: string) {
     const page = await this.prisma.ztteam_pages.findFirst({
-      where: { fb_page_id: pageId }
+      where: { fb_page_id: pageId },
     });
-
-    if (!page || !page.page_token_encrypted) {
+    if (!page?.page_token_encrypted) {
       throw new Error('Fanpage không tồn tại hoặc chưa cấu hình token');
     }
 
-    try {
-      const FormData = require('form-data');
-      const fs = require('fs');
-      const form = new FormData();
-      form.append('access_token', page.page_token_encrypted);
-      form.append('description', description);
-      form.append('source', fs.createReadStream(videoPath));
-
-      const response = await firstValueFrom(
-        this.httpService.post(
-          `https://graph.facebook.com/${this.API_VERSION}/${pageId}/videos`,
-          form,
-          { headers: form.getHeaders(), maxBodyLength: Infinity }
-        )
-      );
-
-      return response.data;
-    } catch (error: any) {
-      this.logger.error('Error publishing reel to Facebook', error.response?.data || error.message);
-      throw error;
+    const accessToken = page.page_token_encrypted;
+    const endpoint = `https://graph.facebook.com/${this.API_VERSION}/${pageId}/video_reels`;
+    const file = await stat(videoPath);
+    if (!file.isFile() || file.size === 0) {
+      throw new Error('File video Reel không hợp lệ');
     }
+
+    const start = await firstValueFrom(this.httpService.post(endpoint, null, {
+      params: { upload_phase: 'start', access_token: accessToken },
+      timeout: 30000,
+    }));
+    const videoId = start.data?.video_id;
+    const uploadUrl = start.data?.upload_url;
+    if (typeof videoId !== 'string' || !/^\d+$/.test(videoId) || typeof uploadUrl !== 'string') {
+      throw new Error('Reels API thiếu video_id hoặc upload_url');
+    }
+    if (new URL(uploadUrl).origin !== 'https://rupload.facebook.com') {
+      throw new Error('Reels API trả về máy chủ tải lên không hợp lệ');
+    }
+
+    const stream = createReadStream(videoPath);
+    try {
+      const upload = await firstValueFrom(this.httpService.post(uploadUrl, stream, {
+        headers: {
+          Authorization: `OAuth ${accessToken}`,
+          offset: '0',
+          file_size: String(file.size),
+          'Content-Type': 'application/octet-stream',
+          'Content-Length': String(file.size),
+        },
+        maxBodyLength: Infinity,
+        maxRedirects: 0,
+        timeout: 180000,
+      }));
+      if (upload.data?.success !== true) {
+        throw new Error('Reels API chưa xác nhận tải video thành công');
+      }
+    } finally {
+      stream.destroy();
+    }
+
+    const finish = await firstValueFrom(this.httpService.post(endpoint, null, {
+      params: {
+        access_token: accessToken,
+        video_id: videoId,
+        upload_phase: 'finish',
+        video_state: 'PUBLISHED',
+        description: ztteam_stripCaptionLinks(description),
+      },
+      timeout: 60000,
+    }));
+    if (finish.data?.success !== true) {
+      throw new Error(`Reels API chưa xác nhận xuất bản video ${videoId}`);
+    }
+
+    return { id: videoId, post_id: finish.data.post_id || videoId, success: true, is_reel: true };
   }
 
-  /**
-   * Publish a comment to a Facebook post
-   */
+  /** Read the lifetime view count for this video, including older Feed videos. */
+  async ztteam_getVideoViews(videoId: string, accessToken: string): Promise<number | null> {
+    if (!/^\d+$/.test(videoId)) return null;
+
+    const reelMetric = 'fb_reels_total_plays';
+    for (const metric of [reelMetric, 'total_video_views']) {
+      try {
+        const response = await firstValueFrom(this.httpService.get(
+          `https://graph.facebook.com/${this.API_VERSION}/${videoId}/video_insights`,
+          { params: { metric, period: 'lifetime', access_token: accessToken }, timeout: 10000 },
+        ));
+        const insight = response.data?.data?.find((item: { name: string }) => item.name === metric);
+        const value = insight?.values?.[0]?.value;
+        if (value !== null && value !== undefined && value !== '') {
+          const views = Number(value);
+          if (Number.isSafeInteger(views) && views >= 0) return views;
+        }
+      } catch (error: any) {
+        // Meta can reject a metric for a different video type. Only try the legacy metric in that case.
+        if (metric !== reelMetric || error.response?.data?.error?.code !== 100) {
+          throw error;
+        }
+      }
+    }
+    return null;
+  }
+
   /**
    * Publish a generated Photo to the Fanpage
    */
@@ -1640,7 +1735,8 @@ export class ZTTeamFacebookService {
       const response = await firstValueFrom(
         this.httpService.post(
           `https://graph.facebook.com/${this.API_VERSION}/${postId}/comments`,
-          { message, access_token: page.page_token_encrypted }
+          { message, access_token: page.page_token_encrypted },
+          { timeout: 15000 },
         )
       );
       return response.data;
@@ -3313,7 +3409,7 @@ export class ZTTeamFacebookService {
         this.httpService.post(
           `https://graph.facebook.com/${this.API_VERSION}/${postId}`,
           null,
-          { params: payload }
+          { params: payload, timeout: 15000 },
         )
       );
       return res.data;
@@ -3333,10 +3429,10 @@ export class ZTTeamFacebookService {
     wpPostUrl: string;
     placement: 'comment' | 'caption' | 'both';
     currentCaption?: string | null;
-    isVideo?: boolean;
+    videoId?: string;
     utmSource?: string;
   }) {
-    const { page, postId, wpPostUrl, placement, currentCaption = '', isVideo = false, utmSource = 'reel' } = params;
+    const { page, postId, wpPostUrl, placement, currentCaption = '', videoId, utmSource = 'reel' } = params;
     if (!postId || !wpPostUrl) return { success: false, error: 'Thiếu postId hoặc wpPostUrl' };
 
     const slugify = (text: string) => {
@@ -3388,10 +3484,10 @@ export class ZTTeamFacebookService {
           '🔗 Learn more at:'
         ];
         const prefix = prefixes[Math.floor(Math.random() * prefixes.length)];
-        const cleanOldCaption = (currentCaption || '').split(/\n\n.*utm_source=/)[0].trim();
+        const cleanOldCaption = ztteam_stripCaptionLinks(currentCaption || '');
         const newCaption = `${cleanOldCaption}\n\n${prefix} ${trackingLink}`;
 
-        await this.ztteam_updatePostCaption(page.fb_page_id, postId, newCaption, isVideo);
+        await this.ztteam_updatePostCaption(page.fb_page_id, videoId || postId, newCaption, !!videoId);
         captionSuccess = true;
         this.logger.log(`[Link Injection] Đã cập nhật caption bài ${postId} trên Page "${page.name}"`);
       } catch (capErr: any) {

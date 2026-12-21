@@ -10,7 +10,6 @@ import { Observable, fromEvent } from 'rxjs';
 import { map } from 'rxjs/operators';
 import { ZTTeamFacebookService } from '../facebook/facebook.service';
 import { ztteam_getReelsPath } from '../common/ztteam_storage.util';
-import { ztteam_getNewsComment } from '../common/ztteam_news_comment.util';
 
 /**
  * ZTTeamRenderController — API endpoints for managing reel rendering.
@@ -469,48 +468,6 @@ export class ZTTeamRenderController {
     }
 
     try {
-      let description = reel.ai_caption || reel.wp_post_title || '';
-      let trackingLinkManual = '';
-      
-      /** Clean up any old tracking links that might have been baked into the database */
-      if (description.includes('utm_source=reel')) {
-        const parts = description.split(/(👉|🔥|📌|👇|🔗|Read more:)/);
-        if (parts.length > 1) {
-          description = parts[0].trim();
-        } else {
-          description = description.split(/\n\n.*utm_source=reel/)[0].trim();
-        }
-      }
-      
-      if (reel.wp_post_url) {
-        const slugify = (text: string) => {
-          if (!text) return '';
-          return text.toString().toLowerCase()
-            .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
-            .replace(/\s+/g, '-').replace(/[^\w\-]+/g, '').replace(/\-\-+/g, '-').trim();
-        };
-        const pageData = await this.prisma.ztteam_pages.findUnique({
-          where: { id: reel.page_id },
-          include: { fb_account: true }
-        });
-        
-        const utmMedium = slugify(pageData?.fb_account?.name || 'account');
-        const utmCampaign = slugify(pageData?.name || 'page');
-        trackingLinkManual = `${reel.wp_post_url}${reel.wp_post_url.includes('?') ? '&' : '?'}utm_source=reel&utm_medium=${utmMedium}&utm_campaign=${utmCampaign}`;
-        
-        if (pageData?.add_link_to_caption) {
-          const prefixes = [
-            '👉 Discover more here:',
-            '🔥 Read the full story:',
-            '📌 Check out the details:',
-            '👇 Full article link:',
-            '🔗 Learn more at:'
-          ];
-          const prefix = prefixes[Math.floor(Math.random() * prefixes.length)];
-          description = `${prefix} ${trackingLinkManual}\n\n${description}`;
-        }
-      }
-
       if (!reel.page) {
         throw new Error('Video Reel chưa được gán cho Fanpage nào');
       }
@@ -539,25 +496,8 @@ export class ZTTeamRenderController {
       const response = await this.facebookService.ztteam_publishReel(
         reel.page.fb_page_id,
         videoPath,
-        description
+        reel.ai_caption || reel.wp_post_title || '',
       );
-
-      /** ZTTeam: Ngay khi dang Reel thanh cong, gan link vao comment luon theo chuan tin tuc */
-      if (response.id && (trackingLinkManual || reel.wp_post_url)) {
-        try {
-          const commentText = ztteam_getNewsComment(trackingLinkManual || reel.wp_post_url);
-          if (commentText) {
-            await this.facebookService.ztteam_publishComment(
-              reel.page.fb_page_id,
-              response.id,
-              commentText
-            );
-          }
-        } catch (e: any) {
-          /** Ignore comment error so it doesn't fail the post status */
-          console.error('Failed to post comment', e.message);
-        }
-      }
 
       await this.prisma.ztteam_reels.update({
         where: { id: reel.id },
@@ -565,11 +505,17 @@ export class ZTTeamRenderController {
           status: 'POSTED',
           is_posted: true,
           posted_at: new Date(),
-          fb_post_id: response.id
+          fb_post_id: response.post_id,
+          fb_video_id: response.id,
+          link_injected: false,
+          link_injected_at: null,
+          link_injected_type: null,
+          current_views: 0,
+          last_view_checked_at: null,
         }
       });
       
-      this.eventEmitter.emit('reel.updated', { id: reel.id, status: 'POSTED', fb_post_id: response.id });
+      this.eventEmitter.emit('reel.updated', { id: reel.id, status: 'POSTED', fb_post_id: response.post_id });
 
       return { message: 'Đã đăng thành công', facebookResponse: response };
     } catch (e: any) {

@@ -1,3 +1,4 @@
+import { ztteam_stripCaptionLinks } from '../common/ztteam_video_link.util';
 import { Injectable, Logger } from '@nestjs/common';
 import { Cron, CronExpression } from '@nestjs/schedule';
 import { PrismaService } from '../prisma/prisma.service';
@@ -479,66 +480,11 @@ export class ZTTeamPublisherCron {
         throw new Error('File video không tồn tại trên server');
       }
 
-      let description = reel.ai_caption || reel.wp_post_title || '';
-
-      /** Xóa tracking link cũ nếu có */
-      if (description.includes('utm_source=reel')) {
-        const parts = description.split(/(👉|🔥|📌|👇|🔗|Read more:)/);
-        if (parts.length > 1) {
-          description = parts[0].trim();
-        } else {
-          description = description.split(/\n\n.*utm_source=reel/)[0].trim();
-        }
-      }
-
-      const slugify = (text: string) => {
-        if (!text) return '';
-        return text.toString().toLowerCase()
-          .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
-          .replace(/\s+/g, '-').replace(/[^\w\-]+/g, '').replace(/\-\-+/g, '-').trim();
-      };
-
-      const utmMedium = slugify(page?.fb_account?.name || 'account');
-      const utmCampaign = slugify(page?.name || 'page');
-      const trackingLink = reel.wp_post_url ? `${reel.wp_post_url}${reel.wp_post_url.includes('?') ? '&' : '?'}utm_source=reel&utm_medium=${utmMedium}&utm_campaign=${utmCampaign}` : '';
-
-      const shouldAttachLinkNow = (page as any).link_mode !== 'view_threshold' && (page as any).link_mode !== 'disabled';
-
-      if (shouldAttachLinkNow && page.add_link_to_caption && reel.wp_post_url) {
-        const prefixes = [
-          '👉 Discover more here:',
-          '🔥 Read the full story:',
-          '📌 Check out the details:',
-          '👇 Full article link:',
-          '🔗 Learn more at:'
-        ];
-        const prefix = prefixes[Math.floor(Math.random() * prefixes.length)];
-        description = `${prefix} ${trackingLink}\n\n${description}`;
-      }
-
       const response = await this.facebookService.ztteam_publishReel(
         page.fb_page_id,
         videoPath,
-        description
+        reel.ai_caption || reel.wp_post_title || '',
       );
-
-      let linkInjected = false;
-      /** ZTTeam: Ngay khi dang video Reel thanh cong, gan link vao comment luon neu link_mode khong phai view_threshold */
-      if (shouldAttachLinkNow && response.id && (reel.wp_post_url || trackingLink)) {
-        try {
-          const commentText = ztteam_getNewsComment(trackingLink || reel.wp_post_url);
-          if (commentText) {
-            await this.facebookService.ztteam_publishComment(
-              page.fb_page_id,
-              response.id,
-              commentText
-            );
-            linkInjected = true;
-          }
-        } catch (e: any) {
-          this.logger.error(`Failed to post comment for reel ${reel.id}: ${e.message}`);
-        }
-      }
 
       await this.prisma.ztteam_reels.update({
         where: { id: reel.id },
@@ -546,11 +492,14 @@ export class ZTTeamPublisherCron {
           status: 'POSTED',
           is_posted: true,
           posted_at: new Date(),
-          fb_post_id: response.id,
+          fb_post_id: response.post_id,
+          fb_video_id: response.id,
           post_retry_count: 0,
-          link_injected: linkInjected,
-          link_injected_at: linkInjected ? new Date() : null,
-          link_injected_type: linkInjected ? 'comment' : null,
+          link_injected: false,
+          link_injected_at: null,
+          link_injected_type: null,
+          current_views: 0,
+          last_view_checked_at: null,
         }
       });
 
@@ -569,7 +518,7 @@ export class ZTTeamPublisherCron {
         update: {},
       }).catch(() => {});
 
-      this.eventEmitter.emit('reel.updated', { id: reel.id, status: 'POSTED', fb_post_id: response.id });
+      this.eventEmitter.emit('reel.updated', { id: reel.id, status: 'POSTED', fb_post_id: response.post_id });
       this.logger.log(`Reel ${reel.id} successfully auto-published to page ${page.name}`);
     } catch (error: any) {
       const extractedError = ztteam_extractErrorMessage(error);
@@ -723,6 +672,11 @@ export class ZTTeamPublisherCron {
         return;
       }
 
+      const absoluteVideoPath = image.video_url && !forceImageOnly
+        ? path.join(ztteam_getStorageRoot(), image.video_url.replace(/^\/storage\/|^[/\\]+/, ''))
+        : null;
+      const publishVideo = !!absoluteVideoPath && fs.existsSync(absoluteVideoPath);
+
       let caption = image.ai_caption || image.wp_post_title || '';
 
       const slugify = (text: string) => {
@@ -736,9 +690,11 @@ export class ZTTeamPublisherCron {
       const utmCampaign = slugify(page?.name || 'page');
       const trackingLink = image.wp_post_url ? `${image.wp_post_url}${image.wp_post_url.includes('?') ? '&' : '?'}utm_source=image&utm_medium=${utmMedium}&utm_campaign=${utmCampaign}` : '';
 
-      const shouldAttachLinkNow = (page as any).link_mode !== 'view_threshold' && (page as any).link_mode !== 'disabled';
+      const shouldAttachLinkNow = !publishVideo && page.link_mode === 'instant';
 
-      if (shouldAttachLinkNow && page.add_link_to_caption && image.wp_post_url) {
+      if (!shouldAttachLinkNow) {
+        caption = ztteam_stripCaptionLinks(caption);
+      } else if (page.add_link_to_caption && image.wp_post_url) {
         const prefixes = [
           '👉 Discover more here:',
           '🔥 Read the full story:',
@@ -751,38 +707,15 @@ export class ZTTeamPublisherCron {
       }
 
       let fbPostId: string;
-      /** ZTTeam: Nếu bài viết đã tạo Video Reel và không bắt buộc chỉ đăng ảnh, ưu tiên xuất bản Reel/Video lên Facebook */
-      if (image.video_url && !forceImageOnly) {
-        let absoluteVideoPath = '';
-        if (image.video_url.startsWith('/storage/')) {
-          absoluteVideoPath = path.join(ztteam_getStorageRoot(), image.video_url.replace(/^\/storage\//, ''));
-        } else {
-          absoluteVideoPath = path.join(ztteam_getStorageRoot(), image.video_url.replace(/^[/\\]+/, ''));
-        }
-
-        if (fs.existsSync(absoluteVideoPath)) {
-          const response = await this.facebookService.ztteam_publishReel(
-            page.fb_page_id,
-            absoluteVideoPath,
-            caption
-          );
-          fbPostId = response.id;
-        } else {
-          fbPostId = await this.facebookService.ztteam_publishPhoto(
-            page.fb_page_id,
-            absoluteImagePath,
-            caption
-          );
-        }
+      let fbVideoId: string | null = null;
+      if (publishVideo && absoluteVideoPath) {
+        const response = await this.facebookService.ztteam_publishReel(page.fb_page_id, absoluteVideoPath, caption);
+        fbPostId = response.post_id;
+        fbVideoId = response.id;
       } else {
-        fbPostId = await this.facebookService.ztteam_publishPhoto(
-          page.fb_page_id,
-          absoluteImagePath,
-          caption
-        );
+        fbPostId = await this.facebookService.ztteam_publishPhoto(page.fb_page_id, absoluteImagePath, caption);
       }
 
-      /** ZTTeam: Ngay khi dang thanh cong, gan link vao comment luon neu link_mode khong phai view_threshold */
       let hookCommentId: string | null = null;
       let linkInjected = false;
       if (shouldAttachLinkNow && fbPostId && (image.wp_post_url || image.ai_first_comment)) {
@@ -811,6 +744,9 @@ export class ZTTeamPublisherCron {
           is_posted: true,
           posted_at: new Date(),
           fb_post_id: fbPostId,
+          fb_video_id: fbVideoId,
+          current_views: 0,
+          last_view_checked_at: null,
           status: 'POSTED',
           comment_step: hookCommentId ? 2 : 0,
           hook_comment_id: hookCommentId,

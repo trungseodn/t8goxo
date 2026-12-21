@@ -96,10 +96,10 @@ model ztteam_pages {
   auto_publish_enabled           Boolean  @default(true)
   add_link_to_caption            Boolean  @default(false)
   add_link_to_comment            Boolean  @default(false)
-  link_mode                      String   @default("instant") /** 'instant' | 'view_threshold' | 'disabled' */
-  link_view_threshold            Int      @default(1000)
+  link_mode                      String   @default("view_threshold") /** 'instant' (photos only) | 'view_threshold' | 'disabled' */
+  link_view_threshold            Int      @default(500)
   link_target_placement          String   @default("comment") /** 'comment' | 'caption' | 'both' */
-  link_fallback_after_hours      Int      @default(12)
+  link_fallback_after_hours      Int      @default(0)
   schedule_mode                  String   @default("fixed") 
   schedule_fixed_times           String[] @default([]) 
   schedule_immediate_gap_minutes Int      @default(60) 
@@ -223,6 +223,7 @@ model ztteam_reels {
   is_posted         Boolean   @default(false)
   posted_at         DateTime?
   fb_post_id        String?
+  fb_video_id       String?
   post_retry_count  Int       @default(0)
   link_injected     Boolean   @default(false)
   link_injected_at  DateTime?
@@ -276,6 +277,7 @@ model ztteam_images {
   is_posted         Boolean   @default(false)
   posted_at         DateTime?
   fb_post_id        String?
+  fb_video_id       String?
   post_retry_count  Int       @default(0)
   link_injected     Boolean   @default(false)
   link_injected_at  DateTime?

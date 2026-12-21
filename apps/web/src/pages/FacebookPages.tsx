@@ -701,9 +701,7 @@ export default function FacebookPages() {
   const [bulkAutoPublish, setBulkAutoPublish] = useState<boolean>(true);
   const [bulkBgmList, setBulkBgmList] = useState<any[]>([]);
   const [bulkLinkMode, setBulkLinkMode] = useState<'instant' | 'view_threshold' | 'disabled'>('view_threshold');
-  const [bulkLinkViewThreshold, setBulkLinkViewThreshold] = useState<number>(1000);
   const [bulkLinkPlacement, setBulkLinkPlacement] = useState<'comment' | 'caption' | 'both'>('comment');
-  const [bulkLinkFallbackHours, setBulkLinkFallbackHours] = useState<number>(12);
 
   /** State Modal Đổi Hạng Mục (Category) Hàng Loạt */
   const [isBulkCategoryModalOpen, setIsBulkCategoryModalOpen] = useState(false);
@@ -872,9 +870,7 @@ export default function FacebookPages() {
         defaultBgm: bulkDefaultBgm || undefined,
         autoPublishEnabled: bulkAutoPublish,
         linkMode: bulkLinkMode,
-        linkViewThreshold: bulkLinkViewThreshold,
         linkTargetPlacement: bulkLinkPlacement,
-        linkFallbackAfterHours: bulkLinkFallbackHours,
       });
       if (res.data?.success) {
         ztteam_showToast(res.data.message || 'Áp dụng cài đặt hàng loạt thành công!', 'success');
@@ -2688,7 +2684,7 @@ export default function FacebookPages() {
                     }`}
                   >
                     <span className="text-xs font-bold text-white block">🎯 Theo Lượt Xem</span>
-                    <span className="text-[10px] text-slate-400 block mt-0.5">Đạt view mới gắn link</span>
+                    <span className="text-[10px] text-slate-400 block mt-0.5">Video đạt 500 lượt xem</span>
                   </button>
 
                   <button
@@ -2700,8 +2696,8 @@ export default function FacebookPages() {
                         : 'bg-slate-800/40 border-slate-700/60 text-fb-text-muted hover:border-slate-500'
                     }`}
                   >
-                    <span className="text-xs font-bold text-white block">⚡ Gắn Ngay Lúc Đăng</span>
-                    <span className="text-[10px] text-slate-400 block mt-0.5">Gắn vào comment tức thì</span>
+                    <span className="text-xs font-bold text-white block">⚡ Gắn Ngay Cho Ảnh</span>
+                    <span className="text-[10px] text-slate-400 block mt-0.5">Video vẫn chờ đủ 500 lượt xem.</span>
                   </button>
 
                   <button
@@ -2718,30 +2714,10 @@ export default function FacebookPages() {
                   </button>
                 </div>
 
-                {bulkLinkMode === 'view_threshold' && (
+                {bulkLinkMode !== 'disabled' && (
                   <div className="pt-2 border-t border-slate-700/40 space-y-2.5 animate-in fade-in duration-200">
-                    <div className="flex items-center justify-between">
-                      <span className="text-[11px] font-bold text-amber-300">Ngưỡng View Kích Hoạt:</span>
-                      <div className="flex items-center gap-1.5">
-                        {[500, 1000, 2000, 5000].map(cnt => (
-                          <button
-                            key={cnt}
-                            type="button"
-                            onClick={() => setBulkLinkViewThreshold(cnt)}
-                            className={`px-2 py-0.5 rounded text-[11px] font-bold border transition-all ${
-                              bulkLinkViewThreshold === cnt
-                                ? 'bg-amber-500/20 border-amber-500/60 text-amber-300'
-                                : 'bg-slate-900 border-slate-700 text-slate-400'
-                            }`}
-                          >
-                            {cnt >= 1000 ? `${cnt / 1000}k` : cnt}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-
                     <div className="flex items-center justify-between gap-2">
-                      <span className="text-[11px] font-bold text-slate-300">Vị trí gắn:</span>
+                      <span className="text-[11px] font-bold text-slate-300">Vị trí gắn link cho video</span>
                       <div className="w-56">
                         <CustomDropdown
                           value={bulkLinkPlacement}

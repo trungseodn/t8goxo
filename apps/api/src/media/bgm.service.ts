@@ -140,50 +140,28 @@ export class ZTTeamBgmService {
     return true;
   }
 
-  /**
-   * ZTTeam: Lấy đường dẫn file BGM tuyệt đối để render video
-   * Mặc định ngẫu nhiên (random) trong đúng 3 bản nhạc tuyển chọn:
-   * 1. kiss_of_spring.mp4
-   * 2. summit.mp4
-   * 3. to_the_top.mp4
-   */
+  /** Use the selected track or pick one at random from the library. */
   ztteam_resolveBgmPath(preferredFilename?: string | null): string {
     const bgmDir = ztteam_getBgmPath();
 
-    /** 1. Nếu có file chỉ định và tồn tại */
+    const audioExtensions = ['.mp3', '.m4a', '.wav', '.aac', '.ogg', '.mp4'];
+    const directories = [bgmDir, path.join(process.cwd(), 'assets', 'bgm')];
     if (preferredFilename) {
-      const p = path.join(bgmDir, path.basename(preferredFilename));
-      if (fs.existsSync(p)) return p;
-    }
-
-    /** 2. Danh sách 3 file nhạc tuyển chọn mặc định */
-    const TOP_3_BGM = ['kiss_of_spring.mp4', 'summit.mp4', 'to_the_top.mp4'];
-
-    /** Kiểm tra các file khả dụng trong storage/bgm */
-    const availableTopBgm = TOP_3_BGM
-      .map(file => path.join(bgmDir, file))
-      .filter(fullPath => fs.existsSync(fullPath));
-
-    if (availableTopBgm.length > 0) {
-      const randIndex = Math.floor(Math.random() * availableTopBgm.length);
-      return availableTopBgm[randIndex];
-    }
-
-    /** 3. Fallback lấy bất kỳ file âm thanh nào trong thư mục storage/bgm */
-    if (fs.existsSync(bgmDir)) {
-      const audioExts = ['.mp3', '.m4a', '.wav', '.aac', '.mp4'];
-      const files = fs.readdirSync(bgmDir).filter(f => audioExts.includes(path.extname(f).toLowerCase()));
-      if (files.length > 0) {
-        const rand = files[Math.floor(Math.random() * files.length)];
-        return path.join(bgmDir, rand);
+      for (const directory of directories) {
+        const selected = path.join(directory, path.basename(preferredFilename));
+        if (fs.statSync(selected, { throwIfNoEntry: false })?.isFile()) return selected;
       }
     }
 
-    /** 4. Fallback về assets/bgm nếu storage chưa có */
-    const assetsBgmDir = path.join(process.cwd(), 'assets', 'bgm');
-    for (const file of TOP_3_BGM) {
-      const assetPath = path.join(assetsBgmDir, file);
-      if (fs.existsSync(assetPath)) return assetPath;
+    for (const directory of directories) {
+      if (!fs.existsSync(directory)) continue;
+      const tracks = fs.readdirSync(directory, { withFileTypes: true }).filter(
+        (entry) => entry.isFile() && audioExtensions.includes(path.extname(entry.name).toLowerCase()),
+      );
+      if (tracks.length > 0) {
+        const track = tracks[Math.floor(Math.random() * tracks.length)];
+        return path.join(directory, track.name);
+      }
     }
 
     throw new Error('Không tìm thấy bản nhạc nền BGM nào trong hệ thống');

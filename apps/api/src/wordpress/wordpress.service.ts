@@ -753,7 +753,8 @@ export class ZTTeamWordpressService {
     const rawExcerpt = post.excerpt || post.content || '';
     const cleanSnippet = rawExcerpt.substring(0, 500).trim();
     let fanpageCaption = `${titleUpper}\n\n${cleanSnippet}\n\n${ZTTEAM_NEWS_CAPTION_CTA}`;
-    if (page.add_link_to_caption) {
+    const allowLinkInCaption = (page as any).link_mode !== 'view_threshold' && (page as any).link_mode !== 'disabled';
+    if (allowLinkInCaption && page.add_link_to_caption) {
       fanpageCaption += `\n\nFull story: ${post.link}`;
     }
     const firstCommentText = ztteam_getNewsComment(post.link);
