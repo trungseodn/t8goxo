@@ -66,6 +66,7 @@ export default function PageBrandingMuse() {
   const [customCoverPrompt, setCustomCoverPrompt] = useState<string>(THEME_PRESETS[0].coverPrompt);
   const [includePageNameText, setIncludePageNameText] = useState<boolean>(true);
   const [autoApplyFacebook, setAutoApplyFacebook] = useState<boolean>(true);
+  const [forceRegenerate, setForceRegenerate] = useState<boolean>(true);
   const [brandingTargetType, setBrandingTargetType] = useState<'both' | 'avatar' | 'cover'>('both');
 
   /** Trạng thái Hàng Đợi & Tiến Trình */
@@ -74,6 +75,8 @@ export default function PageBrandingMuse() {
   const [isRefreshing, setIsRefreshing] = useState<boolean>(false);
   const [activePreviewPage, setActivePreviewPage] = useState<any>(null);
   const [isApplyingFacebook, setIsApplyingFacebook] = useState<string | null>(null);
+  const [redrawingPageId, setRedrawingPageId] = useState<string | null>(null);
+  const [librarySearch, setLibrarySearch] = useState<string>('');
 
   /** Tải lại dữ liệu khi vào trang */
   const refreshData = async () => {
@@ -135,7 +138,7 @@ export default function PageBrandingMuse() {
       if (filterMode === 'missing_only') return !hasAvatar || !hasCover;
       if (filterMode === 'missing_cover') return !hasCover;
       if (filterMode === 'missing_avatar') return !hasAvatar;
-      if (filterMode === 'has_branding') return hasAvatar && hasCover;
+      if (filterMode === 'has_branding') return hasAvatar || hasCover;
 
       return true;
     });
@@ -169,23 +172,41 @@ export default function PageBrandingMuse() {
     );
   };
 
-  /** Đưa Fanpage đã chọn vào Hàng Đợi Muse */
-  const handleQueueBrandingSubmit = async () => {
-    const targetPages = selectedPageIds.length > 0 
-      ? pages.filter(p => selectedPageIds.includes(p.id))
+  /** Danh sách Page mục tiêu ở bước 2 */
+  const targetPagesForQueue = useMemo(() => {
+    return selectedPageIds.length > 0
+      ? pages.filter(p => p.isActive !== false && selectedPageIds.includes(p.id))
       : filteredPages;
+  }, [pages, selectedPageIds, filteredPages]);
+
+  const existingBrandedTargetCount = useMemo(() => {
+    return targetPagesForQueue.filter(p => !!p.brandingAvatarUrl || !!p.brandingCoverUrl).length;
+  }, [targetPagesForQueue]);
+
+  /** Đưa Fanpage đã chọn vào Hàng Đợi Muse (hỗ trợ vẽ lại đè ảnh cũ) */
+  const handleQueueBrandingSubmit = async () => {
+    const targetPages = targetPagesForQueue;
 
     if (targetPages.length === 0) {
       ztteam_showToast('Vui lòng chọn ít nhất 1 Fanpage để đưa vào hàng đợi', 'error');
       return;
     }
 
+    const redrawNote = existingBrandedTargetCount > 0
+      ? forceRegenerate
+        ? `- Chế độ vẽ lại: BẬT (sẽ vẽ lại & ghi đè ảnh cũ cho ${existingBrandedTargetCount} Page theo tên mới)\n`
+        : `- Chế độ vẽ lại: TẮT (sẽ bỏ qua các Page đã có đủ ảnh cũ)\n`
+      : '';
+
     const confirm = await ztteam_showConfirm(
-      'Xác nhận Đưa vào Hàng Đợi Muse',
+      existingBrandedTargetCount > 0 && forceRegenerate
+        ? 'Xác nhận Vẽ Lại Nhận Diện (Muse.ai)'
+        : 'Xác nhận Đưa vào Hàng Đợi Muse',
       `Bạn chuẩn bị đưa ${targetPages.length} Fanpage vào hàng đợi tạo nhận diện bằng Muse.ai.\n\n` +
       `- Định dạng: ${brandingTargetType === 'both' ? 'Cả Avatar (1:1) và Ảnh bìa (16:9)' : brandingTargetType === 'avatar' ? 'Chỉ Avatar (1:1)' : 'Chỉ Ảnh bìa (16:9)'}\n` +
-      `- Tự động cập nhật Facebook: ${autoApplyFacebook ? 'BẬT' : 'TẮT (Chỉ lưu trữ)'}\n\n` +
-      `Tiến trình sẽ được xử lý tự động khi Worker Muse trên máy tính hoạt động. Bạn có muốn tiếp tục?`
+      `- Tự động cập nhật Facebook: ${autoApplyFacebook ? 'BẬT' : 'TẮT (Chỉ lưu trữ)'}\n` +
+      redrawNote +
+      `\nTiến trình sẽ được xử lý tự động khi Worker Muse trên máy tính hoạt động. Bạn có muốn tiếp tục?`
     );
 
     if (!confirm) return;
@@ -195,6 +216,9 @@ export default function PageBrandingMuse() {
       const res = await api.post('/facebook/pages/branding/bulk-queue', {
         scope: 'selected',
         pageIds: targetPages.map(p => p.id),
+        filterMode: forceRegenerate ? 'all' : filterMode,
+        forceRegenerate,
+        includePageNameText,
         customAvatarPrompt,
         customCoverPrompt,
         theme: selectedThemeId,
@@ -213,6 +237,46 @@ export default function PageBrandingMuse() {
       ztteam_showToast(err.response?.data?.message || err.message || 'Lỗi khi gửi vào hàng đợi', 'error');
     } finally {
       setIsSubmittingQueue(false);
+    }
+  };
+
+  /** Vẽ lại nhanh 1 Fanpage cụ thể (ghi đè ảnh cũ bằng tên Fanpage hiện tại) */
+  const handleQuickRedrawSinglePage = async (page: any) => {
+    const confirm = await ztteam_showConfirm(
+      'Vẽ Lại Ảnh Bìa & Avatar',
+      `Đưa Fanpage "${page.name}" vào hàng đợi Muse.ai để vẽ lại theo tên hiện tại?\n\n` +
+      `- Định dạng: ${brandingTargetType === 'both' ? 'Cả Avatar (1:1) và Ảnh bìa (16:9)' : brandingTargetType === 'avatar' ? 'Chỉ Avatar (1:1)' : 'Chỉ Ảnh bìa (16:9)'}\n` +
+      `- Tự động gắn lên Facebook: ${autoApplyFacebook ? 'BẬT' : 'TẮT'}\n` +
+      `- Ảnh mới sau khi Muse vẽ xong sẽ tự động ghi đè ảnh cũ.`
+    );
+    if (!confirm) return;
+
+    try {
+      setRedrawingPageId(page.id);
+      const res = await api.post('/facebook/pages/branding/bulk-queue', {
+        scope: 'selected',
+        pageIds: [page.id],
+        filterMode: 'all',
+        forceRegenerate: true,
+        includePageNameText,
+        customAvatarPrompt,
+        customCoverPrompt,
+        theme: selectedThemeId,
+        autoApplyFacebook,
+        brandingType: brandingTargetType,
+      });
+
+      if (res.data?.success) {
+        ztteam_showToast(`Đã đưa "${page.name}" vào hàng đợi vẽ lại thành công!`, 'success');
+        setActiveTab(3);
+        await refreshData();
+      } else {
+        ztteam_showToast(res.data?.message || 'Không thể đưa Page vào hàng đợi vẽ lại', 'error');
+      }
+    } catch (err: any) {
+      ztteam_showToast(err.response?.data?.message || err.message || 'Lỗi khi gửi yêu cầu vẽ lại', 'error');
+    } finally {
+      setRedrawingPageId(null);
     }
   };
 
@@ -282,12 +346,29 @@ export default function PageBrandingMuse() {
 
   /** Thống kê nhanh */
   const stats = useMemo(() => {
-    const total = pages.filter(p => p.isActive !== false).length;
-    const hasAvatar = pages.filter(p => p.isActive !== false && p.brandingAvatarUrl).length;
-    const hasCover = pages.filter(p => p.isActive !== false && p.brandingCoverUrl).length;
-    const missingAny = pages.filter(p => p.isActive !== false && (!p.brandingAvatarUrl || !p.brandingCoverUrl)).length;
-    return { total, hasAvatar, hasCover, missingAny };
+    const active = pages.filter(p => p.isActive !== false);
+    const total = active.length;
+    const hasAvatar = active.filter(p => p.brandingAvatarUrl).length;
+    const hasCover = active.filter(p => p.brandingCoverUrl).length;
+    const hasAnyBranding = active.filter(p => p.brandingAvatarUrl || p.brandingCoverUrl).length;
+    const missingAny = active.filter(p => !p.brandingAvatarUrl || !p.brandingCoverUrl).length;
+    return { total, hasAvatar, hasCover, hasAnyBranding, missingAny };
   }, [pages]);
+
+  /** Danh sách Page hiển thị ở Tab 3 (Thư viện) */
+  const libraryPages = useMemo(() => {
+    return pages.filter(p => {
+      if (p.isActive === false) return false;
+      if (selectedBm !== 'all' && p.businessName !== selectedBm) return false;
+      if (librarySearch.trim()) {
+        const q = librarySearch.toLowerCase();
+        const matchName = (p.name || '').toLowerCase().includes(q);
+        const matchId = (p.fb_page_id || p.id || '').includes(q);
+        if (!matchName && !matchId) return false;
+      }
+      return true;
+    });
+  }, [pages, selectedBm, librarySearch]);
 
   return (
     <div className="p-4 sm:p-6 lg:p-8 space-y-6 max-w-7xl mx-auto">
@@ -539,6 +620,25 @@ export default function PageBrandingMuse() {
 
               <button
                 type="button"
+                onClick={() => {
+                  setFilterMode('has_branding');
+                  setForceRegenerate(true);
+                }}
+                className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition-all cursor-pointer flex items-center gap-1.5 ${
+                  filterMode === 'has_branding'
+                    ? 'bg-cyan-500/20 border-cyan-500 text-cyan-300 shadow-xs'
+                    : 'bg-fb-surface-hover/20 border-slate-700/60 text-slate-400 hover:border-slate-500'
+                }`}
+              >
+                <span className="material-symbols-outlined text-[15px]">autorenew</span>
+                <span>Đã có ảnh (Vẽ lại)</span>
+                <span className="text-[10px] px-1.5 py-0.2 rounded-full bg-cyan-500/25 text-cyan-200">
+                  {stats.hasAnyBranding}
+                </span>
+              </button>
+
+              <button
+                type="button"
                 onClick={() => setFilterMode('all')}
                 className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition-all cursor-pointer ${
                   filterMode === 'all'
@@ -630,7 +730,7 @@ export default function PageBrandingMuse() {
                       </div>
 
                       {/** Cột Trạng Thái Nhận Diện */}
-                      <div className="flex items-center gap-2.5 shrink-0">
+                      <div className="flex items-center gap-2 shrink-0">
                         {/** Trạng thái Avatar */}
                         {hasAvatar ? (
                           <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">
@@ -657,16 +757,36 @@ export default function PageBrandingMuse() {
                           </span>
                         )}
 
+                        {/** Nút Vẽ lại nhanh cho Page đã có ảnh */}
+                        {(hasAvatar || hasCover) && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handleQuickRedrawSinglePage(page);
+                            }}
+                            disabled={redrawingPageId === page.id}
+                            className="px-2.5 py-1 bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/30 text-cyan-300 rounded-lg text-[11px] font-bold flex items-center gap-1 transition-all cursor-pointer disabled:opacity-50"
+                            title="Vẽ lại ngay Avatar & Ảnh bìa theo tên Fanpage mới"
+                          >
+                            <span className={`material-symbols-outlined text-[13px] ${redrawingPageId === page.id ? 'animate-spin' : ''}`}>
+                              autorenew
+                            </span>
+                            <span>{redrawingPageId === page.id ? 'Đang gửi...' : 'Vẽ lại'}</span>
+                          </button>
+                        )}
+
                         {/** Nút Chuyển nhanh qua tab cấu hình */}
                         <button
                           type="button"
                           onClick={(e) => {
                             e.stopPropagation();
                             setSelectedPageIds([page.id]);
+                            setForceRegenerate(true);
                             setActiveTab(2);
                           }}
-                          className="p-1.5 hover:bg-fb-surface-hover rounded-lg text-slate-400 hover:text-white transition-colors"
-                          title="Cấu hình Prompt cho Page này"
+                          className="p-1.5 hover:bg-fb-surface-hover rounded-lg text-slate-400 hover:text-white transition-colors cursor-pointer"
+                          title="Cấu hình Prompt & Vẽ lại cho Page này"
                         >
                           <span className="material-symbols-outlined text-sm">edit_note</span>
                         </button>
@@ -851,6 +971,23 @@ export default function PageBrandingMuse() {
                   </button>
                 </div>
 
+                {/** Switch 3: Vẽ lại đè ảnh cũ (Force Redraw) */}
+                <div className="pt-2 flex items-center justify-between border-t border-fb-surface-hover/40">
+                  <div className="space-y-0.5 pr-2">
+                    <div className="text-xs font-bold text-cyan-300">Vẽ lại đè ảnh cũ (Cho phép tạo lại)</div>
+                    <div className="text-[10px] text-slate-400">Bật khi Page đã có ảnh hoặc vừa đổi tên muốn vẽ mới thay thế ảnh cũ.</div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setForceRegenerate(!forceRegenerate)}
+                    className={`relative inline-flex h-5 w-10 items-center rounded-full transition-colors shrink-0 cursor-pointer ${
+                      forceRegenerate ? 'bg-cyan-500' : 'bg-black/30 shadow-inner border border-white/5'
+                    }`}
+                  >
+                    <span className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white transition-transform ${forceRegenerate ? 'translate-x-5' : 'translate-x-1'}`} />
+                  </button>
+                </div>
+
                 {/** Tóm tắt phạm vi */}
                 <div className="p-3 bg-emerald-500/10 border border-emerald-500/20 rounded-xl space-y-1.5 text-xs text-emerald-300">
                   <div className="flex items-center gap-1.5 font-bold text-emerald-400">
@@ -859,27 +996,38 @@ export default function PageBrandingMuse() {
                   </div>
                   <div>
                     {selectedPageIds.length > 0
-                      ? `Đang chọn ${selectedPageIds.length} Fanpage cụ thể.`
+                      ? `Đang chọn ${targetPagesForQueue.length} Fanpage cụ thể.`
                       : `Áp dụng cho toàn bộ ${filteredPages.length} Fanpage theo bộ lọc hiện tại.`}
                   </div>
+                  {existingBrandedTargetCount > 0 && (
+                    <div className={`text-[11px] pt-1 border-t border-emerald-500/20 ${forceRegenerate ? 'text-cyan-300' : 'text-amber-300'}`}>
+                      {forceRegenerate
+                        ? `Có ${existingBrandedTargetCount} Page đã có ảnh cũ — sẽ vẽ lại theo tên Fanpage mới và ghi đè.`
+                        : `Có ${existingBrandedTargetCount} Page đã có ảnh cũ — bật "Vẽ lại đè ảnh cũ" ở trên để vẽ lại.`}
+                    </div>
+                  )}
                 </div>
 
                 {/** Nút Bắt Đầu Gửi Hàng Đợi */}
                 <button
                   type="button"
                   onClick={handleQueueBrandingSubmit}
-                  disabled={isSubmittingQueue || (selectedPageIds.length === 0 && filteredPages.length === 0)}
+                  disabled={isSubmittingQueue || targetPagesForQueue.length === 0}
                   className="w-full py-3 bg-gradient-to-r from-emerald-600 to-teal-600 hover:opacity-90 text-white font-bold rounded-xl text-xs flex items-center justify-center gap-2 shadow-lg shadow-emerald-500/25 transition-all cursor-pointer disabled:opacity-50"
                 >
                   {isSubmittingQueue ? (
                     <span className="material-symbols-outlined animate-spin text-sm">sync</span>
                   ) : (
-                    <span className="material-symbols-outlined text-sm">rocket_launch</span>
+                    <span className="material-symbols-outlined text-sm">
+                      {existingBrandedTargetCount > 0 && forceRegenerate ? 'autorenew' : 'rocket_launch'}
+                    </span>
                   )}
                   <span>
                     {isSubmittingQueue
                       ? 'Đang gửi vào hàng đợi...'
-                      : `Bắt Đầu Đưa ${selectedPageIds.length > 0 ? selectedPageIds.length : filteredPages.length} Page Vào Hàng Đợi`}
+                      : existingBrandedTargetCount > 0 && forceRegenerate
+                        ? `Bắt Đầu Vẽ Lại / Tạo Mới ${targetPagesForQueue.length} Page`
+                        : `Bắt Đầu Đưa ${targetPagesForQueue.length} Page Vào Hàng Đợi`}
                   </span>
                 </button>
               </div>
@@ -1035,21 +1183,53 @@ export default function PageBrandingMuse() {
 
           {/** Lưới Xem Trước Mockup Fanpage Facebook Chuẩn Thực Tế */}
           <div className="space-y-4">
-            <div className="flex items-center justify-between">
-              <h3 className="text-sm font-bold text-white flex items-center gap-2">
-                <span className="material-symbols-outlined text-emerald-400">preview</span>
-                <span>Thư Viện Nhận Diện Fanpage (Mockup Facebook Chuẩn)</span>
-              </h3>
-              <div className="text-xs text-slate-400">
-                Hiển thị các Fanpage trong hệ thống kèm Avatar 1:1 và Cover 16:9
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <h3 className="text-sm font-bold text-white flex items-center gap-2">
+                  <span className="material-symbols-outlined text-emerald-400">preview</span>
+                  <span>Thư Viện Nhận Diện Fanpage ({libraryPages.length} Page)</span>
+                </h3>
+                <div className="text-xs text-slate-400 mt-0.5">
+                  Hiển thị Avatar 1:1 &amp; Cover 16:9 — hỗ trợ bấm <b>Vẽ lại</b> ngay khi bạn vừa đổi tên Fanpage
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="relative">
+                  <input
+                    type="text"
+                    value={librarySearch}
+                    onChange={e => setLibrarySearch(e.target.value)}
+                    placeholder="Tìm Page trong thư viện..."
+                    className="w-52 px-3 py-1.5 pl-8 bg-fb-surface border border-fb-surface-hover/70 rounded-xl text-xs text-white placeholder-slate-500 focus:outline-none focus:border-emerald-500/60"
+                  />
+                  <span className="material-symbols-outlined absolute left-2.5 top-2 text-slate-400 text-sm">
+                    search
+                  </span>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setFilterMode('has_branding');
+                    setForceRegenerate(true);
+                    setActiveTab(1);
+                  }}
+                  className="px-3 py-1.5 rounded-xl bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/30 text-cyan-300 font-bold text-xs flex items-center gap-1.5 transition-all cursor-pointer"
+                  title="Chọn nhiều Fanpage đã có ảnh để vẽ lại hàng loạt"
+                >
+                  <span className="material-symbols-outlined text-sm">autorenew</span>
+                  <span>Chọn vẽ lại hàng loạt</span>
+                </button>
               </div>
             </div>
 
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
-              {pages.map(page => {
+              {libraryPages.map(page => {
                 const hasAvatar = !!page.brandingAvatarUrl;
                 const hasCover = !!page.brandingCoverUrl;
                 const isApplying = isApplyingFacebook === page.id;
+                const isRedrawing = redrawingPageId === page.id;
 
                 return (
                   <div
@@ -1117,18 +1297,29 @@ export default function PageBrandingMuse() {
                               Đã hoàn thành
                             </span>
                           )}
+                          {page.brandingStatus === 'FAILED' && (
+                            <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-red-500/15 text-red-400 border border-red-500/30 shrink-0">
+                              Lỗi vẽ
+                            </span>
+                          )}
                         </div>
 
                         <div className="text-[11px] text-slate-400 flex items-center justify-between">
                           <span className="font-mono">ID: {page.fb_page_id || page.id}</span>
                           <span className="text-emerald-400/90 font-medium">{page.primarySourceWeb || 'history.imsb.info'}</span>
                         </div>
+
+                        {page.brandingStatus === 'FAILED' && page.brandingError && (
+                          <div className="text-[10px] text-red-300 bg-red-950/40 border border-red-500/20 rounded-lg px-2 py-1 line-clamp-2" title={page.brandingError}>
+                            {page.brandingError}
+                          </div>
+                        )}
                       </div>
                     </div>
 
                     {/** Thanh Thao Tác Dưới Cùng */}
                     <div className="p-3 bg-slate-900/30 border-t border-fb-surface-hover/40 flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-1.5">
+                      <div className="flex items-center gap-1">
                         {page.brandingCoverUrl && (
                           <a
                             href={page.brandingCoverUrl}
@@ -1140,11 +1331,23 @@ export default function PageBrandingMuse() {
                             <span className="material-symbols-outlined text-sm">open_in_new</span>
                           </a>
                         )}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSelectedPageIds([page.id]);
+                            setForceRegenerate(true);
+                            setActiveTab(2);
+                          }}
+                          className="p-1.5 hover:bg-fb-surface-hover rounded-lg text-slate-400 hover:text-cyan-300 transition-colors cursor-pointer"
+                          title="Chỉnh sửa Prompt & Vẽ lại cho Page này"
+                        >
+                          <span className="material-symbols-outlined text-sm">edit_note</span>
+                        </button>
                         {page.brandingStatus && page.brandingStatus !== 'NONE' && (
                           <button
                             type="button"
                             onClick={() => handleResetJob(page.id)}
-                            className="p-1.5 hover:bg-fb-surface-hover rounded-lg text-slate-400 hover:text-rose-400 transition-colors"
+                            className="p-1.5 hover:bg-fb-surface-hover rounded-lg text-slate-400 hover:text-amber-400 transition-colors cursor-pointer"
                             title="Reset trạng thái job"
                           >
                             <span className="material-symbols-outlined text-sm">restart_alt</span>
@@ -1152,30 +1355,48 @@ export default function PageBrandingMuse() {
                         )}
                       </div>
 
-                      {(hasAvatar || hasCover) ? (
-                        <button
-                          type="button"
-                          onClick={() => handleApplySinglePageFacebook(page)}
-                          disabled={isApplying}
-                          className="px-3 py-1.5 bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 text-emerald-400 text-xs font-bold rounded-xl flex items-center gap-1 transition-all cursor-pointer"
-                        >
-                          <span className="material-symbols-outlined text-sm">
-                            {isApplying ? 'sync' : 'publish'}
-                          </span>
-                          <span>{isApplying ? 'Đang gắn...' : 'Gắn lên Facebook'}</span>
-                        </button>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setSelectedPageIds([page.id]);
-                            setActiveTab(2);
-                          }}
-                          className="px-3 py-1.5 bg-fb-surface-hover hover:bg-fb-surface-hover/80 text-fb-text text-xs font-bold rounded-xl transition-colors cursor-pointer"
-                        >
-                          Tạo ảnh cho Page này
-                        </button>
-                      )}
+                      <div className="flex items-center gap-1.5">
+                        {(hasAvatar || hasCover) ? (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => handleQuickRedrawSinglePage(page)}
+                              disabled={isRedrawing}
+                              className="px-2.5 py-1.5 bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/30 text-cyan-300 text-xs font-bold rounded-xl flex items-center gap-1 transition-all cursor-pointer disabled:opacity-50"
+                              title="Vẽ lại ngay ảnh mới theo tên Fanpage hiện tại"
+                            >
+                              <span className={`material-symbols-outlined text-sm ${isRedrawing ? 'animate-spin' : ''}`}>
+                                autorenew
+                              </span>
+                              <span>{isRedrawing ? 'Đang gửi...' : 'Vẽ lại'}</span>
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={() => handleApplySinglePageFacebook(page)}
+                              disabled={isApplying}
+                              className="px-2.5 py-1.5 bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 text-emerald-400 text-xs font-bold rounded-xl flex items-center gap-1 transition-all cursor-pointer disabled:opacity-50"
+                            >
+                              <span className="material-symbols-outlined text-sm">
+                                {isApplying ? 'sync' : 'publish'}
+                              </span>
+                              <span>{isApplying ? 'Đang gắn...' : 'Gắn FB'}</span>
+                            </button>
+                          </>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSelectedPageIds([page.id]);
+                              setForceRegenerate(true);
+                              setActiveTab(2);
+                            }}
+                            className="px-3 py-1.5 bg-fb-surface-hover hover:bg-fb-surface-hover/80 text-fb-text text-xs font-bold rounded-xl transition-colors cursor-pointer"
+                          >
+                            Tạo ảnh cho Page này
+                          </button>
+                        )}
+                      </div>
                     </div>
                   </div>
                 );

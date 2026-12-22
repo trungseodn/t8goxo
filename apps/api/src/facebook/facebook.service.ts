@@ -3560,24 +3560,33 @@ export class ZTTeamFacebookService {
     scope?: 'bm' | 'selected' | 'all';
     bmName?: string;
     pageIds?: string[];
-    filterMode?: 'missing_only' | 'missing_cover' | 'missing_avatar' | 'all';
+    filterMode?: 'missing_only' | 'missing_cover' | 'missing_avatar' | 'has_branding' | 'all';
     customAvatarPrompt?: string;
     customCoverPrompt?: string;
     theme?: string;
     autoApplyFacebook?: boolean;
     brandingType?: 'both' | 'avatar' | 'cover';
+    forceRegenerate?: boolean;
+    includePageNameText?: boolean;
   }) {
     const {
       scope = 'bm',
       bmName,
       pageIds = [],
-      filterMode = 'missing_only',
+      filterMode,
       customAvatarPrompt,
       customCoverPrompt,
       theme = 'history_story',
       autoApplyFacebook = true,
       brandingType = 'both',
+      forceRegenerate = false,
+      includePageNameText,
     } = body;
+
+    // Nếu người dùng bật vẽ lại (forceRegenerate) hoặc đã chỉ định rõ danh sách pageIds mà không ép filterMode -> không lọc bỏ Page đã có ảnh
+    const effectiveFilterMode = forceRegenerate
+      ? 'all'
+      : (filterMode || (scope === 'selected' && pageIds.length > 0 ? 'all' : 'missing_only'));
 
     const user = await this.prisma.ztteam_users.findUnique({ where: { id: userId } });
     const isAdmin = !user || user.role === 'ADMIN';
@@ -3605,9 +3614,10 @@ export class ZTTeamFacebookService {
     const filteredPages = candidatePages.filter(p => {
       const hasAvatar = !!(p as any).branding_avatar_url;
       const hasCover = !!(p as any).branding_cover_url;
-      if (filterMode === 'missing_only') return !hasAvatar || !hasCover;
-      if (filterMode === 'missing_cover') return !hasCover;
-      if (filterMode === 'missing_avatar') return !hasAvatar;
+      if (effectiveFilterMode === 'missing_only') return !hasAvatar || !hasCover;
+      if (effectiveFilterMode === 'missing_cover') return !hasCover;
+      if (effectiveFilterMode === 'missing_avatar') return !hasAvatar;
+      if (effectiveFilterMode === 'has_branding') return hasAvatar || hasCover;
       return true;
     });
 
@@ -3626,16 +3636,32 @@ export class ZTTeamFacebookService {
       `Create a breathtaking cinematic 16:9 widescreen Facebook cover banner for "{PAGE_NAME}". Theme: atmospheric historical archive, ancient secrets, dramatic storytelling mood, rich textures, volumetric lighting, photorealistic masterpiece, 8k.`;
 
     let queuedCount = 0;
+    let redrawCount = 0;
     for (const page of filteredPages) {
-      const pageAvatarPrompt = defaultAvatarPrompt
+      const alreadyHasBranding = !!(page as any).branding_avatar_url || !!(page as any).branding_cover_url;
+      if (alreadyHasBranding) redrawCount++;
+
+      let pageAvatarPrompt = defaultAvatarPrompt
         .replace(/\{PAGE_NAME\}/g, page.name)
         .replace(/\{CATEGORY\}/g, page.category || 'Story & History')
         .replace(/\{THEME\}/g, theme);
 
-      const pageCoverPrompt = defaultCoverPrompt
+      let pageCoverPrompt = defaultCoverPrompt
         .replace(/\{PAGE_NAME\}/g, page.name)
         .replace(/\{CATEGORY\}/g, page.category || 'Story & History')
         .replace(/\{THEME\}/g, theme);
+
+      if (includePageNameText === true) {
+        if (!/typography|text|title|lettering|wordmark/i.test(pageAvatarPrompt)) {
+          pageAvatarPrompt += ` Include clean, readable editorial typography displaying the exact name "${page.name}".`;
+        }
+        if (!/typography|text|title|lettering|wordmark/i.test(pageCoverPrompt)) {
+          pageCoverPrompt += ` Feature bold, well-balanced editorial title typography reading "${page.name}" centered cleanly with safe margins.`;
+        }
+      } else if (includePageNameText === false) {
+        pageAvatarPrompt += ` Do not include any text, letters, or watermarks in the image.`;
+        pageCoverPrompt += ` Do not include any text, letters, or watermarks in the image.`;
+      }
 
       await this.prisma.ztteam_pages.update({
         where: { id: page.id },
@@ -3653,10 +3679,15 @@ export class ZTTeamFacebookService {
       queuedCount++;
     }
 
+    const message = redrawCount > 0
+      ? `Đã đưa ${queuedCount} Fanpage vào hàng đợi Muse (trong đó vẽ lại ${redrawCount} Page theo tên mới và ghi đè ảnh cũ)!`
+      : `Đã đưa ${queuedCount} Fanpage vào hàng đợi tạo nhận diện Muse thành công!`;
+
     return {
       success: true,
       totalQueued: queuedCount,
-      message: `Đã đưa ${queuedCount} Fanpage vào hàng đợi tạo nhận diện Muse thành công!`,
+      redrawCount,
+      message,
     };
   }
 

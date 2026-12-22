@@ -208,6 +208,8 @@ export class ZTTeamFacebookController {
       avatarUrl: body?.avatarUrl,
       coverUrl: body?.coverUrl,
       error: body?.error,
+      partial: body?.partial,
+      stage: body?.stage,
     });
   }
 
