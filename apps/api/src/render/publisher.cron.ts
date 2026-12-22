@@ -10,6 +10,13 @@ import { ztteam_getReelsPath, ztteam_getImagesPath, ztteam_getStorageRoot } from
 import { TelegramService, ztteam_extractErrorMessage } from '../telegram/telegram.service';
 import { ztteam_getNewsComment } from '../common/ztteam_news_comment.util';
 import { ZTTeamWordpressService } from '../wordpress/wordpress.service';
+import {
+  ztteam_formatTopicLabel,
+  ztteam_inferTopicHeuristic,
+  ztteam_isViralProfileActive,
+  ztteam_normalizeTopicMeta,
+  ztteam_scoreTopicAffinity,
+} from '../common/ztteam_history_topic.util';
 
 /**
  * ZTTeam: Kho Mồi Kích Hoạt Đa Dạng (Dynamic Viral Hook Comments)
@@ -293,14 +300,57 @@ export class ZTTeamPublisherCron {
         const pageImagesWithVideo = pendingImages.filter(i => i.page_id === pageId && i.video_url);
         const pageImagesOnly = pendingImages.filter(i => i.page_id === pageId && !i.video_url);
 
+        /**
+         * ZTTeam Smart Viral Topic-Affinity Queue Ordering:
+         * Khi Page đang có sóng đề xuất (viral wave trong 7 ngày gần nhất),
+         * tự động ưu tiên chọn bài History cùng chủ đề/tương đồng cao nhất lên đầu hàng đợi.
+         */
+        const viralActive = ztteam_isViralProfileActive(page);
+        const viralTarget = viralActive
+          ? ztteam_normalizeTopicMeta({
+              era: page.viral_topic_era,
+              subtopic: page.viral_topic_subtopic,
+              tags: Array.isArray(page.viral_topic_tags) ? page.viral_topic_tags : [],
+            })
+          : null;
+
+        const scoreItemAffinity = (data: any): number => {
+          if (!viralTarget) return 0;
+          const itemTopic = data?.topic_era
+            ? ztteam_normalizeTopicMeta({
+                era: data.topic_era,
+                subtopic: data.topic_subtopic,
+                tags: Array.isArray(data.topic_tags) ? data.topic_tags : [],
+              })
+            : ztteam_inferTopicHeuristic(data?.wp_post_title || '', data?.ai_caption || '');
+          return ztteam_scoreTopicAffinity(viralTarget, itemTopic);
+        };
+
+        const sortByAffinity = <T extends { data: any }>(items: T[]): T[] => {
+          if (!viralTarget || items.length <= 1) return items;
+          return [...items].sort((a, b) => {
+            const scoreDiff = scoreItemAffinity(b.data) - scoreItemAffinity(a.data);
+            if (scoreDiff !== 0) return scoreDiff;
+            const timeA = new Date(a.data.created_at || 0).getTime();
+            const timeB = new Date(b.data.created_at || 0).getTime();
+            return timeA - timeB;
+          });
+        };
+
         /** Tập hợp tất cả các ứng viên Reel */
-        const allAvailableReels = [
+        const allAvailableReels = sortByAffinity([
           ...pageReelsOld.map(r => ({ type: 'reel_legacy' as const, data: r })),
           ...pageImagesWithVideo.map(i => ({ type: 'image_reel' as const, data: i })),
-        ];
+        ]);
 
         /** Tập hợp tất cả các ứng viên Ảnh */
-        const allAvailableImages = pageImagesOnly.map(i => ({ type: 'image_only' as const, data: i }));
+        const allAvailableImages = sortByAffinity(
+          pageImagesOnly.map(i => ({ type: 'image_only' as const, data: i })),
+        );
+
+        const sortedPageImagesWithVideo = viralTarget
+          ? sortByAffinity(pageImagesWithVideo.map(i => ({ type: 'image_only' as const, data: i })))
+          : pageImagesWithVideo.map(i => ({ type: 'image_only' as const, data: i }));
 
         let selectedItem: { type: 'reel_legacy' | 'image_reel' | 'image_only'; data: any } | null = null;
 
@@ -310,15 +360,15 @@ export class ZTTeamPublisherCron {
             selectedItem = allAvailableReels[0];
           } else if (allAvailableImages.length > 0) {
             selectedItem = allAvailableImages[0];
-          } else if (pageImagesWithVideo.length > 0) {
-            selectedItem = { type: 'image_only', data: pageImagesWithVideo[0] };
+          } else if (sortedPageImagesWithVideo.length > 0) {
+            selectedItem = sortedPageImagesWithVideo[0];
           }
         } else if (post_format === 'image') {
           /** Cấu hình: Nếu chọn ảnh thì chắc chắn phải đăng ảnh */
           if (allAvailableImages.length > 0) {
             selectedItem = allAvailableImages[0];
-          } else if (pageImagesWithVideo.length > 0) {
-            selectedItem = { type: 'image_only', data: pageImagesWithVideo[0] };
+          } else if (sortedPageImagesWithVideo.length > 0) {
+            selectedItem = sortedPageImagesWithVideo[0];
           }
         } else {
           /** Cấu hình: Nếu chọn ảnh và reel xen kẽ thì đăng đúng chuẩn, trường hợp reel ko có vẫn đăng ảnh */
@@ -326,8 +376,8 @@ export class ZTTeamPublisherCron {
             /** Lượt trước đăng Reel -> Lượt này đăng Ảnh */
             if (allAvailableImages.length > 0) {
               selectedItem = allAvailableImages[0];
-            } else if (pageImagesWithVideo.length > 0) {
-              selectedItem = { type: 'image_only', data: pageImagesWithVideo[0] };
+            } else if (sortedPageImagesWithVideo.length > 0) {
+              selectedItem = sortedPageImagesWithVideo[0];
             }
           } else {
             /** Lượt trước đăng Ảnh -> Lượt này đăng Reel. Trường hợp reel ko có vẫn đăng ảnh */
@@ -335,13 +385,22 @@ export class ZTTeamPublisherCron {
               selectedItem = allAvailableReels[0];
             } else if (allAvailableImages.length > 0) {
               selectedItem = allAvailableImages[0];
-            } else if (pageImagesWithVideo.length > 0) {
-              selectedItem = { type: 'image_only', data: pageImagesWithVideo[0] };
+            } else if (sortedPageImagesWithVideo.length > 0) {
+              selectedItem = sortedPageImagesWithVideo[0];
             }
           }
         }
 
         if (selectedItem) {
+          if (viralTarget) {
+            const matchedScore = scoreItemAffinity(selectedItem.data);
+            if (matchedScore >= 40) {
+              this.logger.log(
+                `[Smart Topic Publisher] Page "${page.name}" bám sóng ${ztteam_formatTopicLabel(viralTarget.era, viralTarget.subtopic)} -> ` +
+                `chọn bài "${(selectedItem.data.wp_post_title || '').substring(0, 60)}" (điểm tương đồng: ${matchedScore}/100).`,
+              );
+            }
+          }
           const itemDate = selectedItem.data.created_at || selectedItem.data.updated_at || now;
           eligibleCandidates.push({
             page,

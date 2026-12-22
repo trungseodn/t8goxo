@@ -74,7 +74,7 @@ export class ZTTeamRenderCron implements OnApplicationBootstrap {
    */
   private async ztteam_autoRenderPendingVideos() {
     try {
-      /** ZTTeam: Chỉ tự động render Hook Video cho các Page cấu hình hook_image hoặc text_story. TUYỆT ĐỐI không chạm vào bài của Page Muse! */
+      /** ZTTeam: Chỉ tự động render Video cho các Page cấu hình hook_image, text_story hoặc stock_story. TUYỆT ĐỐI không chạm vào bài của Page Muse! */
       const pendingImages = await this.prisma.ztteam_images.findMany({
         where: {
           video_status: 'PENDING',
@@ -82,7 +82,7 @@ export class ZTTeamRenderCron implements OnApplicationBootstrap {
             { page_id: null },
             {
               page: {
-                video_engine: { in: ['hook_image', 'text_story'] },
+                video_engine: { in: ['hook_image', 'text_story', 'stock_story'] },
               },
             },
           ],

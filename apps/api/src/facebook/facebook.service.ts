@@ -8,6 +8,7 @@ import { ztteam_ownerScope, ztteam_canAccessOwner } from '../common/ztteam_acces
 import { TelegramService } from '../telegram/telegram.service';
 import { ZTTeamAIService } from '../ai/ai.service';
 import { ZTTeamStoryTestService } from '../story-test/story-test.service';
+import { ztteam_formatTopicLabel, ztteam_isViralProfileActive } from '../common/ztteam_history_topic.util';
 import { firstValueFrom } from 'rxjs';
 
 @Injectable()
@@ -755,6 +756,13 @@ export class ZTTeamFacebookService {
         brandingError: (p as any).branding_error || null,
         hasCustomAvatar: !!(p as any).branding_avatar_url,
         hasCustomCover: !!(p as any).branding_cover_url,
+        videoEngine: (p as any).video_engine || 'hook_image',
+        stockCardTheme: (p as any).stock_card_theme || 'auto',
+        stockBannerStyle: (p as any).stock_banner_style || 'auto',
+        smartTopicMode: (p as any).smart_topic_mode !== false,
+        viralTopicLabel: ztteam_isViralProfileActive(p as any)
+          ? ztteam_formatTopicLabel((p as any).viral_topic_era, (p as any).viral_topic_subtopic)
+          : null,
         /** We do not send accessToken back to frontend for security */
       };
     }));
@@ -801,6 +809,8 @@ export class ZTTeamFacebookService {
       }
     }
 
+    const viralActive = ztteam_isViralProfileActive(page as any);
+
     return {
       id: page.id,
       fb_page_id: page.fb_page_id,
@@ -818,6 +828,18 @@ export class ZTTeamFacebookService {
       },
       post_format: page.post_format,
       video_engine: (page as any).video_engine || 'hook_image',
+      stock_card_theme: (page as any).stock_card_theme || 'auto',
+      stock_banner_style: (page as any).stock_banner_style || 'auto',
+      smart_topic_mode: (page as any).smart_topic_mode !== false,
+      viral_view_threshold: (page as any).viral_view_threshold || 1000,
+      viral_topic_era: (page as any).viral_topic_era || null,
+      viral_topic_subtopic: (page as any).viral_topic_subtopic || null,
+      viral_topic_tags: (page as any).viral_topic_tags || [],
+      viral_detected_at: (page as any).viral_detected_at || null,
+      viral_is_active: viralActive,
+      viral_topic_label: viralActive
+        ? ztteam_formatTopicLabel((page as any).viral_topic_era, (page as any).viral_topic_subtopic)
+        : null,
       default_bgm: (page as any).default_bgm || null,
       auto_publish_enabled: page.auto_publish_enabled,
       add_link_to_caption: page.add_link_to_caption,
@@ -882,6 +904,12 @@ export class ZTTeamFacebookService {
       tags: config.tags,
       post_format: config.post_format,
       video_engine: config.video_engine || 'hook_image',
+      stock_card_theme: config.stock_card_theme !== undefined ? config.stock_card_theme : undefined,
+      stock_banner_style: config.stock_banner_style !== undefined ? config.stock_banner_style : undefined,
+      smart_topic_mode: config.smart_topic_mode !== undefined ? Boolean(config.smart_topic_mode) : undefined,
+      viral_view_threshold: config.viral_view_threshold !== undefined
+        ? Math.max(200, Number(config.viral_view_threshold) || 1000)
+        : undefined,
       default_bgm: config.default_bgm !== undefined ? config.default_bgm : null,
       auto_publish_enabled: config.auto_publish_enabled !== undefined ? config.auto_publish_enabled : true,
       add_link_to_caption: config.add_link_to_caption,
@@ -1096,7 +1124,11 @@ export class ZTTeamFacebookService {
       postsPerDay?: number;
       customTimes?: string[];
       postFormat?: 'image' | 'reel' | 'mixed';
-      videoEngine?: 'hook_image' | 'text_story' | 'muse';
+      videoEngine?: 'hook_image' | 'text_story' | 'stock_story' | 'muse';
+      stockCardTheme?: string;
+      stockBannerStyle?: string;
+      smartTopicMode?: boolean;
+      viralViewThreshold?: number;
       defaultBgm?: string;
       autoPublishEnabled?: boolean;
       linkMode?: 'instant' | 'view_threshold' | 'disabled';
@@ -1111,6 +1143,10 @@ export class ZTTeamFacebookService {
       customTimes,
       postFormat,
       videoEngine,
+      stockCardTheme,
+      stockBannerStyle,
+      smartTopicMode,
+      viralViewThreshold,
       defaultBgm,
       autoPublishEnabled,
       linkMode,
@@ -1188,6 +1224,18 @@ export class ZTTeamFacebookService {
       }
       if (videoEngine) {
         updateData.video_engine = videoEngine;
+      }
+      if (stockCardTheme) {
+        updateData.stock_card_theme = stockCardTheme;
+      }
+      if (stockBannerStyle) {
+        updateData.stock_banner_style = stockBannerStyle;
+      }
+      if (smartTopicMode !== undefined) {
+        updateData.smart_topic_mode = Boolean(smartTopicMode);
+      }
+      if (viralViewThreshold !== undefined) {
+        updateData.viral_view_threshold = Math.max(200, Number(viralViewThreshold) || 1000);
       }
       if (defaultBgm !== undefined) {
         updateData.default_bgm = defaultBgm || null;

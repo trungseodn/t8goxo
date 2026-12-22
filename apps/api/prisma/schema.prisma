@@ -89,8 +89,10 @@ model ztteam_pages {
   /** Tab 1 & 2 */
   tags                           String[] @default([])
   post_format                    String   @default("reel") 
-  video_engine                   String   @default("hook_image") /** 'hook_image' (Mặc định) hoặc 'muse' */
+  video_engine                   String   @default("hook_image") /** 'hook_image' | 'text_story' | 'stock_story' | 'muse' */
   default_bgm                    String?  /** Tên file nhạc BGM mặc định cho Fanpage */
+  stock_card_theme               String   @default("auto") /** 'auto' | 'dark_navy_gold' | 'vintage_parchment_crimson' | 'deep_forest_amber' | 'obsidian_gold' | 'warm_ivory_navy' | 'espresso_champagne' */
+  stock_banner_style             String   @default("auto") /** 'auto' | 'none' | 'classic_breaking' | 'gold_tape' | 'navy_ribbon' | 'vintage_stamp' | 'emerald_intel' | 'cinema_lower_third' | 'bronze_chronicle' | 'clean_minimal' */
   
   /** Tab 3 */
   auto_publish_enabled           Boolean  @default(true)
@@ -103,6 +105,15 @@ model ztteam_pages {
   schedule_mode                  String   @default("fixed") 
   schedule_fixed_times           String[] @default([]) 
   schedule_immediate_gap_minutes Int      @default(60) 
+
+  /** Smart Topic-Affinity Publishing (Bám sóng đề xuất History tương đồng) */
+  smart_topic_mode               Boolean  @default(true)
+  viral_view_threshold           Int      @default(1000)
+  viral_topic_era                String?
+  viral_topic_subtopic           String?
+  viral_topic_tags               String[] @default([])
+  viral_source_post_id           String?
+  viral_detected_at              DateTime?
   
   /** Tab 4 */
   auto_create_enabled            Boolean  @default(false)
@@ -287,6 +298,9 @@ model ztteam_images {
   comment_step      Int       @default(0) /** 0: cho 1h, 1: da dang comment moi (cho doc gia hoac fallback 5h), 2: da reply Part 2 */
   hook_comment_id   String?
   hook_comment_at   DateTime?
+  topic_era         String?
+  topic_subtopic    String?
+  topic_tags        String[]  @default([])
   created_at      DateTime  @default(now())
   updated_at      DateTime  @updatedAt
 

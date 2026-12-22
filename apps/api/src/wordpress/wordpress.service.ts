@@ -15,6 +15,12 @@ import { ztteam_getNewsComment, ZTTEAM_NEWS_CAPTION_CTA } from '../common/ztteam
 import { ZTTeamHookVideoService } from '../media/hook-video.service';
 import { ZTTeamAIService } from '../ai/ai.service';
 import { ztteam_buildHtmlRewritePlan, ztteam_buildPlainRewritePlan } from '../crawler/article-rewrite.util';
+import {
+  ztteam_checkEnglishHistoryHeuristic,
+  ztteam_inferTopicHeuristic,
+  ztteam_isViralProfileActive,
+  ztteam_scoreTopicAffinity,
+} from '../common/ztteam_history_topic.util';
 import * as cheerio from 'cheerio';
 
 @Injectable()
@@ -759,6 +765,7 @@ export class ZTTeamWordpressService {
     }
     const firstCommentText = ztteam_getNewsComment(post.link);
     const shouldRenderVideo = page.post_format === 'reel' || page.post_format === 'mixed';
+    const inferredTopic = ztteam_inferTopicHeuristic(post.title || '', rawExcerpt);
 
     const imgRecord = await this.prisma.ztteam_images.create({
       data: {
@@ -775,6 +782,9 @@ export class ZTTeamWordpressService {
         status: 'COMPLETED',
         video_status: shouldRenderVideo ? 'PENDING' : 'NONE',
         video_engine: page.video_engine || 'hook_image',
+        topic_era: inferredTopic.era,
+        topic_subtopic: inferredTopic.subtopic,
+        topic_tags: inferredTopic.tags,
       }
     });
 
@@ -879,12 +889,37 @@ export class ZTTeamWordpressService {
 
           if (!posts || posts.length === 0) break;
 
-          /** Sắp xếp bài cũ xuất bản trước (FIFO) */
-          const reversedPosts = [...posts].reverse();
+          /** Sắp xếp ứng viên: Nếu Page đang ăn đề xuất, ưu tiên bài History giống chủ đề viral nhất; ngược lại giữ FIFO */
+          const hasViralWave = ztteam_isViralProfileActive(page);
+          const candidatePosts = hasViralWave
+            ? [...posts].sort((a, b) => {
+                const topicA = ztteam_inferTopicHeuristic(a.title || '', a.excerpt || a.content || '');
+                const topicB = ztteam_inferTopicHeuristic(b.title || '', b.excerpt || b.content || '');
+                const scoreA = ztteam_scoreTopicAffinity(
+                  { era: (page as any).viral_topic_era, subtopic: (page as any).viral_topic_subtopic, tags: (page as any).viral_topic_tags },
+                  topicA,
+                );
+                const scoreB = ztteam_scoreTopicAffinity(
+                  { era: (page as any).viral_topic_era, subtopic: (page as any).viral_topic_subtopic, tags: (page as any).viral_topic_tags },
+                  topicB,
+                );
+                return scoreB - scoreA;
+              })
+            : [...posts].reverse();
 
-          for (const post of reversedPosts) {
+          for (const post of candidatePosts) {
             if (totalSynced >= batchSize) break;
             if (currentQueueCount + totalSynced >= queueLimit && !options?.forceSync) break;
+
+            /** 0. Bộ lọc nhanh English History: Bỏ qua bài không phải tiếng Anh hoặc rõ ràng phi-lịch-sử */
+            const langCheck = ztteam_checkEnglishHistoryHeuristic({
+              title: post.title || '',
+              content: post.content || post.excerpt || '',
+              url: post.link || '',
+            });
+            if (!langCheck.passed) {
+              continue;
+            }
 
             /** 1. KIỂM TRA ĐỘC QUYỀN TOÀN CỤC: Tuyệt đối không cho phép 2 Fanpage lấy trùng cùng 1 bài viết */
             const postWpIdStr = post.id.toString();

@@ -11,6 +11,8 @@ apps/api/storage/reels/
 apps/api/storage/tmp/
 apps/api/storage/images/
 apps/api/storage/youtube/
+apps/api/storage/stock_videos/
+storage/stock_videos/
 apps/api/uploads/
 *.mp4
 !apps/api/assets/bgm/*.mp4

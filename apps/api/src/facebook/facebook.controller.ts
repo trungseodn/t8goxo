@@ -60,7 +60,11 @@ export class ZTTeamFacebookController {
       postsPerDay?: number;
       customTimes?: string[];
       postFormat?: 'image' | 'reel' | 'mixed';
-      videoEngine?: 'hook_image' | 'text_story' | 'muse';
+      videoEngine?: 'hook_image' | 'text_story' | 'stock_story' | 'muse';
+      stockCardTheme?: string;
+      stockBannerStyle?: string;
+      smartTopicMode?: boolean;
+      viralViewThreshold?: number;
       defaultBgm?: string;
       autoPublishEnabled?: boolean;
       linkMode?: 'instant' | 'view_threshold' | 'disabled';

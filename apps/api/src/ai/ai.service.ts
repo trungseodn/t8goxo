@@ -3,6 +3,12 @@ import OpenAI from 'openai';
 import { GoogleGenerativeAI } from '@google/generative-ai';
 
 import { PrismaService } from '../prisma/prisma.service';
+import {
+  ZTTEAM_CANONICAL_ERAS,
+  ZTTEAM_CANONICAL_SUBTOPICS,
+  ztteam_inferTopicHeuristic,
+  ztteam_normalizeTopicMeta,
+} from '../common/ztteam_history_topic.util';
 
 export interface ZTTeamColdCaseResult {
   topLabel: string;
@@ -1500,5 +1506,198 @@ Return STRICTLY one valid JSON object, no extra text:
 
     this.logger.log(`[AI Rewrite] Viết lại thành công ${output.length} đoạn, ${newWords}/${originalWords} từ (${(totalRatio * 100).toFixed(0)}%) qua ${chunks.length} lần gọi DeepSeek.`);
     return { title: newTitle, segments: output };
+  }
+
+  /**
+   * ZTTeam Tier-2 AI Gatekeeper & Topic Tagger:
+   * - Xác định chính xác bài viết có phải TIẾNG ANH và thuộc chủ đề HISTORY (lịch sử) hay không.
+   * - Đồng thời trả về era, subtopic, tags chuẩn hóa để tái sử dụng cho chế độ bám sóng đề xuất.
+   */
+  async ztteam_classifyEnglishHistoryArticle(
+    title: string,
+    contentSnippet: string,
+  ): Promise<{
+    isEnglish: boolean;
+    isHistory: boolean;
+    confidence: number;
+    reason: string;
+    era: string;
+    subtopic: string;
+    tags: string[];
+  }> {
+    const cleanTitle = (title || '').replace(/<[^>]*>?/gm, '').trim();
+    const cleanSnippet = (contentSnippet || '').replace(/<[^>]*>?/gm, '').replace(/\s+/g, ' ').trim().substring(0, 900);
+    const heuristic = ztteam_inferTopicHeuristic(cleanTitle, cleanSnippet);
+
+    const settings = await this.getSettings();
+    const hasKey = Boolean(settings.deepseekKey || settings.openaiKey || settings.geminiKey);
+    if (!hasKey) {
+      const likelyHistory = heuristic.era !== 'other_history' || heuristic.tags.length >= 2;
+      return {
+        isEnglish: true,
+        isHistory: likelyHistory,
+        confidence: likelyHistory ? 80 : 40,
+        reason: likelyHistory ? 'Heuristic matched historical era/entities (no AI key configured)' : 'Heuristic did not detect clear historical topic',
+        ...heuristic,
+      };
+    }
+
+    const prompt = `You are a strict editorial content gatekeeper for an English-language HISTORY storytelling media network.
+
+Analyze this article:
+TITLE: "${cleanTitle}"
+EXCERPT: "${cleanSnippet}"
+
+RULES:
+1. isEnglish: MUST be true ONLY if the article is written primarily in English. Any Vietnamese, Spanish, French, German, Portuguese, Indonesian, Chinese, Russian, etc. MUST be false.
+2. isHistory: MUST be true ONLY if the article is genuinely about HISTORY (historical events, wars, battles, historical figures, ancient/medieval/modern eras, historical engineering, historical survival/disasters, archaeology, Cold War, WWII, WWI, Civil War, maritime history, historical mysteries, historical science/inventions).
+   MUST be false for: modern celebrity gossip, recipes/cooking, sports scores, crypto/finance/stock tips, product reviews, modern politics news (2024+), horoscopes, health/diet tips, fiction/fantasy, generic motivational quotes.
+3. era: Pick EXACTLY ONE from: ${ZTTEAM_CANONICAL_ERAS.join(', ')}
+4. subtopic: Pick EXACTLY ONE from: ${ZTTEAM_CANONICAL_SUBTOPICS.join(', ')}
+5. tags: 4 to 6 concise lowercase hyphenated English entity tags (e.g. "ww2", "1944", "sherman-tank", "eisenhower", "ardennes", "belgium").
+6. confidence: integer 0-100 representing your certainty on isEnglish AND isHistory.
+
+Return STRICT JSON ONLY (no markdown, no explanation outside JSON):
+{
+  "isEnglish": true,
+  "isHistory": true,
+  "confidence": 95,
+  "reason": "Brief 1-sentence reason",
+  "era": "ww2",
+  "subtopic": "weapons_tanks",
+  "tags": ["ww2", "1944", "sherman-tank", "ardennes"]
+}`;
+
+    try {
+      let rawText = '';
+      if (settings.activeProvider === 'gemini' && settings.geminiKey) {
+        rawText = await this.ztteam_callGeminiWithFallback(settings.geminiKey, prompt, {
+          jsonMode: true,
+          temperature: 0.1,
+          maxTokens: 260,
+        });
+      } else {
+        const isDeepseek = settings.activeProvider === 'deepseek' && settings.deepseekKey;
+        const rawKey = isDeepseek ? settings.deepseekKey : (settings.openaiKey || settings.deepseekKey);
+        const apiKey = (rawKey || '').trim();
+        const useDeepseek = isDeepseek || (!settings.openaiKey && Boolean(settings.deepseekKey));
+        const baseURL = useDeepseek ? 'https://api.deepseek.com' : undefined;
+        const modelName = useDeepseek ? 'deepseek-chat' : 'gpt-4o-mini';
+
+        const openai = new OpenAI({ apiKey, baseURL });
+        const response = await openai.chat.completions.create({
+          model: modelName,
+          messages: [{ role: 'user', content: prompt }],
+          response_format: { type: 'json_object' },
+          max_tokens: 260,
+          temperature: 0.1,
+        }, { timeout: 25000 });
+        rawText = response.choices[0]?.message?.content || '{}';
+      }
+
+      const parsed = this.ztteam_safeParseJson(rawText);
+      const isEnglish = Boolean(parsed?.isEnglish);
+      const isHistory = Boolean(parsed?.isHistory);
+      const confidence = Math.max(0, Math.min(100, Number(parsed?.confidence) || 0));
+      const reason = String(parsed?.reason || '').trim() || (isEnglish && isHistory ? 'Verified English History article' : 'Did not match English History criteria');
+      const normalized = ztteam_normalizeTopicMeta({
+        era: parsed?.era || heuristic.era,
+        subtopic: parsed?.subtopic || heuristic.subtopic,
+        tags: Array.isArray(parsed?.tags) && parsed.tags.length > 0 ? parsed.tags : heuristic.tags,
+      });
+
+      return {
+        isEnglish,
+        isHistory,
+        confidence,
+        reason,
+        ...normalized,
+      };
+    } catch (err: any) {
+      this.logger.warn(`[English History Classifier] Lỗi AI (${err.message}), chuyển sang heuristic dự phòng.`);
+      const likelyHistory = heuristic.era !== 'other_history' || heuristic.tags.length >= 2;
+      return {
+        isEnglish: true,
+        isHistory: likelyHistory,
+        confidence: likelyHistory ? 78 : 45,
+        reason: likelyHistory ? 'Fallback heuristic matched historical topic' : 'Fallback heuristic could not confirm historical topic',
+        ...heuristic,
+      };
+    }
+  }
+
+  /**
+   * ZTTeam: Tạo Banner Headline 2 dòng cực gọn & gây tò mò cho ảnh trên Video Stock Story
+   * Ví dụ: kicker = "MONTY WENT TOO FAR", headline = "IKE LOST HIS TEMPER"
+   */
+  async ztteam_generateCompactBannerHeadline(
+    title: string,
+    storyText: string,
+  ): Promise<{ kicker: string; headline: string }> {
+    const cleanTitle = (title || '').replace(/<[^>]*>?/gm, '').replace(/\s+/g, ' ').trim();
+    const cleanStory = (storyText || '').replace(/<[^>]*>?/gm, '').replace(/\s+/g, ' ').trim();
+
+    const buildFallback = (): { kicker: string; headline: string } => {
+      const words = cleanTitle.replace(/[^a-zA-Z0-9\s'-]/g, ' ').trim().split(/\s+/).filter(Boolean);
+      const yearMatch = `${cleanTitle} ${cleanStory}`.match(/\b(1[4-9]\d{2})\b/);
+      const kicker = yearMatch ? `TRUE HISTORY • ${yearMatch[1]}` : 'UNTOLD HISTORY';
+      const headline = (words.slice(0, 5).join(' ') || 'THE UNTOLD STORY').toUpperCase();
+      return { kicker, headline };
+    };
+
+    try {
+      const settings = await this.getSettings();
+      if (!settings.deepseekKey && !settings.openaiKey && !settings.geminiKey) {
+        return buildFallback();
+      }
+
+      const prompt = `Create a punchy, ultra-short 2-line documentary photo banner in ENGLISH for a Facebook Reel.
+Article Title: "${cleanTitle}"
+Story Excerpt: "${cleanStory.substring(0, 700)}"
+
+STRICT LIMITS:
+- "kicker": 2 to 4 words MAX (<= 24 characters), ALL CAPS, sets up tension (e.g. "MONTY WENT TOO FAR", "WINTER 1944 • BELGIUM", "HE BROKE EVERY RULE").
+- "headline": 3 to 5 words MAX (<= 28 characters), ALL CAPS, dramatic payoff (e.g. "IKE LOST HIS TEMPER", "BARBED WIRE SAVED THEM", "THE SECRET ORDER").
+- Must be 100% factual to the story. No hashtags, no emojis, no quotes.
+
+Return STRICT JSON ONLY:
+{"kicker": "...", "headline": "..."}`;
+
+      let rawText = '';
+      if (settings.activeProvider === 'gemini' && settings.geminiKey) {
+        rawText = await this.ztteam_callGeminiWithFallback(settings.geminiKey, prompt, {
+          jsonMode: true,
+          temperature: 0.5,
+          maxTokens: 100,
+        });
+      } else {
+        const isDeepseek = settings.activeProvider === 'deepseek' && settings.deepseekKey;
+        const rawKey = isDeepseek ? settings.deepseekKey : (settings.openaiKey || settings.deepseekKey);
+        const apiKey = (rawKey || '').trim();
+        const useDeepseek = isDeepseek || (!settings.openaiKey && Boolean(settings.deepseekKey));
+        const baseURL = useDeepseek ? 'https://api.deepseek.com' : undefined;
+        const modelName = useDeepseek ? 'deepseek-chat' : 'gpt-4o-mini';
+
+        const openai = new OpenAI({ apiKey, baseURL });
+        const response = await openai.chat.completions.create({
+          model: modelName,
+          messages: [{ role: 'user', content: prompt }],
+          response_format: { type: 'json_object' },
+          max_tokens: 100,
+          temperature: 0.5,
+        }, { timeout: 15000 });
+        rawText = response.choices[0]?.message?.content || '{}';
+      }
+
+      const parsed = this.ztteam_safeParseJson(rawText);
+      const kicker = String(parsed?.kicker || '').replace(/["'`]/g, '').trim().toUpperCase().slice(0, 28);
+      const headline = String(parsed?.headline || '').replace(/["'`]/g, '').trim().toUpperCase().slice(0, 32);
+      if (kicker.length >= 4 && headline.length >= 5) {
+        return { kicker, headline };
+      }
+      return buildFallback();
+    } catch {
+      return buildFallback();
+    }
   }
 }

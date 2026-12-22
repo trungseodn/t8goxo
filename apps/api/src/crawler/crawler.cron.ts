@@ -368,15 +368,19 @@ export class ZTTeamCrawlerCron implements OnApplicationBootstrap {
           continue;
         }
 
-        /** Call full automated pipeline: Crawl clean story -> Source Image -> WordPress + 2K Featured Image -> Queue Fanpage (luân phiên Least-Loaded) */
+        /** Call full automated pipeline: Crawl clean story -> English History Filter -> Source Image -> WordPress -> Smart Fanpage Assignment */
         let keepContentImages = true;
         let aiRewrite = false;
+        let englishHistoryOnly = true;
         try {
           const rules = JSON.parse(source.extract_rules_json || '{}');
           if (rules.keepContentImages !== undefined) {
             keepContentImages = Boolean(rules.keepContentImages);
           }
           aiRewrite = Boolean(rules.aiRewrite);
+          if (rules.englishHistoryOnly !== undefined) {
+            englishHistoryOnly = Boolean(rules.englishHistoryOnly);
+          }
         } catch (e) {}
 
         /** 3 phút tối đa cho một bài viết, 6 phút nếu bật AI viết lại toàn bộ nội dung */
@@ -395,6 +399,7 @@ export class ZTTeamCrawlerCron implements OnApplicationBootstrap {
             sourceCategory: source.source_category,
             keepContentImages,
             aiRewrite,
+            englishHistoryOnly,
           }),
           new Promise<never>((_, reject) =>
             setTimeout(() => reject(new Error(`Timeout ${ARTICLE_TIMEOUT_MS / 60000} phút khi xử lý bài viết: ${url}`)), ARTICLE_TIMEOUT_MS)
@@ -411,21 +416,31 @@ export class ZTTeamCrawlerCron implements OnApplicationBootstrap {
         processedCount++;
         attemptCount++;
       } catch (err: any) {
-        /** ZTTeam: Kiểm tra nếu lỗi do vi phạm cổng kiểm duyệt bài viết hoặc bài viết không đủ điều kiện ảnh/nội dung */
-        const isConditionUnmet = err.message?.includes('Không phải bài viết hợp lệ') ||
-                                 err.message?.includes('Nội dung không đạt tiêu chuẩn bài viết') ||
-                                 err.message?.includes('[KHÔNG ĐỦ ĐIỀU KIỆN]');
+        /** ZTTeam: Kiểm tra nếu lỗi do vi phạm cổng kiểm duyệt bài viết, ngôn ngữ, chủ đề History hoặc thiếu ảnh */
+        const errMsg = String(err?.message || '');
+        const isNonEnglish = errMsg.includes('[SKIPPED_NON_ENGLISH]');
+        const isNonHistory = errMsg.includes('[SKIPPED_NON_HISTORY]');
+        const isConditionUnmet = isNonEnglish ||
+                                 isNonHistory ||
+                                 errMsg.includes('Không phải bài viết hợp lệ') ||
+                                 errMsg.includes('Nội dung không đạt tiêu chuẩn bài viết') ||
+                                 errMsg.includes('[KHÔNG ĐỦ ĐIỀU KIỆN]');
 
         if (isConditionUnmet) {
-          this.logger.log(`[TỰ ĐỘNG BỎ QUA] URL không đáp ứng điều kiện: ${url} (${err.message})`);
+          const skipStatus = isNonEnglish
+            ? 'SKIPPED_NON_ENGLISH'
+            : isNonHistory
+              ? 'SKIPPED_NON_HISTORY'
+              : 'SKIPPED_NOT_ARTICLE';
+          this.logger.log(`[TỰ ĐỘNG BỎ QUA - ${skipStatus}] ${url} (${errMsg})`);
           try {
             await this.prisma.ztteam_crawl_history.upsert({
               where: { source_id_url: { source_id: source.id, url } },
-              create: { source_id: source.id, url, status: 'SKIPPED_NOT_ARTICLE' },
-              update: { status: 'SKIPPED_NOT_ARTICLE' }
+              create: { source_id: source.id, url, title: errMsg.slice(0, 180), status: skipStatus },
+              update: { title: errMsg.slice(0, 180), status: skipStatus }
             });
           } catch (e) {}
-          continue; /** Chuyển sang URL tiếp theo, không gửi cảnh báo lỗi Telegram */
+          continue; /** Chuyển sang URL tiếp theo, không tính vào batchSize và không gửi cảnh báo lỗi Telegram */
         }
 
         attemptCount++; /** Tăng lượt thử để không bao giờ chạy tràn lan khi lỗi */

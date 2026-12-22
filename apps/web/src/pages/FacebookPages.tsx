@@ -695,7 +695,10 @@ export default function FacebookPages() {
   const [isBulkScheduleModalOpen, setIsBulkScheduleModalOpen] = useState(false);
   const [isSubmittingBulkSchedule, setIsSubmittingBulkSchedule] = useState(false);
   const [bulkPostFormat, setBulkPostFormat] = useState<'reel' | 'image' | 'mixed'>('reel');
-  const [bulkVideoEngine, setBulkVideoEngine] = useState<'hook_image' | 'text_story' | 'muse'>('hook_image');
+  const [bulkVideoEngine, setBulkVideoEngine] = useState<'hook_image' | 'text_story' | 'stock_story' | 'muse'>('hook_image');
+  const [bulkStockCardTheme, setBulkStockCardTheme] = useState<string>('auto');
+  const [bulkStockBannerStyle, setBulkStockBannerStyle] = useState<string>('auto');
+  const [bulkSmartTopicMode, setBulkSmartTopicMode] = useState<boolean>(true);
   const [bulkDefaultBgm, setBulkDefaultBgm] = useState<string>('');
   const [bulkPostsPerDay, setBulkPostsPerDay] = useState<number>(4);
   const [bulkAutoPublish, setBulkAutoPublish] = useState<boolean>(true);
@@ -867,6 +870,9 @@ export default function FacebookPages() {
         postsPerDay: bulkPostsPerDay,
         postFormat: bulkPostFormat,
         videoEngine: bulkVideoEngine,
+        stockCardTheme: bulkVideoEngine === 'stock_story' ? bulkStockCardTheme : undefined,
+        stockBannerStyle: bulkVideoEngine === 'stock_story' ? bulkStockBannerStyle : undefined,
+        smartTopicMode: bulkSmartTopicMode,
         defaultBgm: bulkDefaultBgm || undefined,
         autoPublishEnabled: bulkAutoPublish,
         linkMode: bulkLinkMode,
@@ -2532,6 +2538,7 @@ export default function FacebookPages() {
                         onChange={(val) => setBulkVideoEngine(val as any)}
                         options={[
                           { value: 'hook_image', label: 'Tạo từ Ảnh Hook & Nhạc (1080x1920 10s - Mặc định)' },
+                          { value: 'stock_story', label: 'Video Stock Nền + Story Card Gọn (Tự động tải Stock & 8 Banner)' },
                           { value: 'text_story', label: 'Text Story Reel (Kính Mờ 9:16, Zoom Ken Burns 10s)' },
                           { value: 'muse', label: 'Tạo bằng Motion AI (Muse Motion Reel)' },
                         ]}
@@ -2539,6 +2546,68 @@ export default function FacebookPages() {
                       />
                     </div>
                   )}
+                </div>
+
+                {(bulkPostFormat === 'reel' || bulkPostFormat === 'mixed') && bulkVideoEngine === 'stock_story' && (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+                    <div>
+                      <label className="block text-xs font-bold text-fb-text mb-1.5">
+                        Phong Cách Thẻ Story Card
+                      </label>
+                      <CustomDropdown
+                        value={bulkStockCardTheme}
+                        onChange={(val) => setBulkStockCardTheme(val)}
+                        options={[
+                          { value: 'auto', label: 'Tự động luân phiên (6 bộ màu Editorial)' },
+                          { value: 'dark_navy_gold', label: 'Dark Navy & Gold (Xanh đậm + Vàng)' },
+                          { value: 'vintage_parchment_crimson', label: 'Vintage Parchment & Crimson (Báo cổ)' },
+                          { value: 'deep_forest_amber', label: 'Deep Forest & Amber (Xanh rêu + Hổ phách)' },
+                          { value: 'obsidian_gold', label: 'Obsidian Slate & Gold (Than đen + Vàng)' },
+                          { value: 'warm_ivory_navy', label: 'Warm Ivory & Royal Blue (Trang sách)' },
+                          { value: 'espresso_champagne', label: 'Smoked Espresso & Champagne (Cổ điển)' },
+                        ]}
+                        className="w-full"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-bold text-fb-text mb-1.5">
+                        Mẫu Banner Headline Trên Ảnh
+                      </label>
+                      <CustomDropdown
+                        value={bulkStockBannerStyle}
+                        onChange={(val) => setBulkStockBannerStyle(val)}
+                        options={[
+                          { value: 'auto', label: 'Tự động luân phiên (20% sạch ảnh + 8 mẫu)' },
+                          { value: 'none', label: 'Không gắn Banner (Ảnh sạch 100%)' },
+                          { value: 'classic_breaking', label: '1. Classic Breaking (Vàng + Đỏ gọn)' },
+                          { value: 'gold_tape', label: '2. Gold Archive Tape (Dải vàng + Đỏ)' },
+                          { value: 'navy_ribbon', label: '3. Navy Ribbon (Xanh hải quân + Vàng)' },
+                          { value: 'vintage_stamp', label: '4. Vintage Newspaper (Tem báo cổ)' },
+                          { value: 'emerald_intel', label: '5. Declassified Intel (Hồ sơ mật)' },
+                          { value: 'cinema_lower_third', label: '6. Cinema Lower-Third (Kính tối + Đỏ)' },
+                          { value: 'bronze_chronicle', label: '7. Bronze Chronicle (Đồng cổ viền vàng)' },
+                          { value: 'clean_minimal', label: '8. Clean Editorial Scrim (Tối giản)' },
+                        ]}
+                        className="w-full"
+                      />
+                    </div>
+                  </div>
+                )}
+
+                <div className="flex items-center justify-between gap-3 bg-emerald-500/10 border border-emerald-500/25 rounded-xl px-3.5 py-2.5">
+                  <div>
+                    <div className="text-xs font-bold text-emerald-400">Đăng bài thông minh (Bám sóng đề xuất History)</div>
+                    <div className="text-[11px] text-fb-text-muted">Tự động ưu tiên chọn bài History cùng chủ đề khi Page có bài cắn đề xuất.</div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setBulkSmartTopicMode(!bulkSmartTopicMode)}
+                    className={`relative inline-flex h-5 w-10 items-center rounded-full transition-colors shrink-0 ${
+                      bulkSmartTopicMode ? 'bg-emerald-500' : 'bg-black/30 shadow-inner border border-white/5'
+                    }`}
+                  >
+                    <span className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white transition-transform ${bulkSmartTopicMode ? 'translate-x-5' : 'translate-x-1'}`} />
+                  </button>
                 </div>
 
                 {(bulkPostFormat === 'reel' || bulkPostFormat === 'mixed') && (

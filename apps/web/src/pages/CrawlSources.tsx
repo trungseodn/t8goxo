@@ -52,6 +52,7 @@ export default function WordPressSites() {
   const [batchSize, setBatchSize] = useState<number>(1);
   const [keepContentImages, setKeepContentImages] = useState(true);
   const [aiRewrite, setAiRewrite] = useState(false);
+  const [englishHistoryOnly, setEnglishHistoryOnly] = useState(true);
 
   /** Fanpages state */
   const [pages, setPages] = useState<any[]>([]);
@@ -221,6 +222,7 @@ export default function WordPressSites() {
     setBatchSize(1);
     setKeepContentImages(true);
     setAiRewrite(false);
+    setEnglishHistoryOnly(true);
   };
 
   const ztteam_handleEditSource = (source: CrawlSource) => {
@@ -234,10 +236,12 @@ export default function WordPressSites() {
       setBatchSize(rules.batchSize ? Number(rules.batchSize) : 1);
       setKeepContentImages(rules.keepContentImages !== false);
       setAiRewrite(Boolean(rules.aiRewrite));
+      setEnglishHistoryOnly(rules.englishHistoryOnly !== false);
     } catch (e) {
       setBatchSize(1);
       setKeepContentImages(true);
       setAiRewrite(false);
+      setEnglishHistoryOnly(true);
     }
   };
 
@@ -245,14 +249,14 @@ export default function WordPressSites() {
     e.preventDefault();
     try {
       if (editingSourceId) {
-        await ztteam_updateSource(editingSourceId, { sourceUrl, sourceCategory, frequencyCron, batchSize, keepContentImages, aiRewrite });
+        await ztteam_updateSource(editingSourceId, { sourceUrl, sourceCategory, frequencyCron, batchSize, keepContentImages, aiRewrite, englishHistoryOnly });
         ztteam_showToast('Cập nhật website nguồn thành công', 'success');
       } else {
         const urls = sourceUrl.split('\n').map(u => u.trim()).filter(u => u);
         let successCount = 0;
         for (const url of urls) {
           try {
-            await ztteam_createSource(siteId, { sourceUrl: url, sourceCategory, frequencyCron, batchSize, keepContentImages, aiRewrite });
+            await ztteam_createSource(siteId, { sourceUrl: url, sourceCategory, frequencyCron, batchSize, keepContentImages, aiRewrite, englishHistoryOnly });
             successCount++;
           } catch (e) {
             console.error(`Failed to add source ${url}`, e);
@@ -695,7 +699,7 @@ export default function WordPressSites() {
                         </h5>
                         <div className="flex items-center gap-3">
                           <button
-                            onClick={() => { setShowSourceForm(site.id); setEditingSourceId(null); setSourceUrl(''); setSourceCategory(''); setFrequencyCron('0 */6 * * *'); setBatchSize(1); setKeepContentImages(true); setAiRewrite(false); }}
+                            onClick={() => { setShowSourceForm(site.id); setEditingSourceId(null); setSourceUrl(''); setSourceCategory(''); setFrequencyCron('0 */6 * * *'); setBatchSize(1); setKeepContentImages(true); setAiRewrite(false); setEnglishHistoryOnly(true); }}
                             className="text-cyan-400 hover:text-cyan-300 text-xs font-bold flex items-center gap-1 uppercase tracking-wide"
                           >
                             <span className="material-symbols-outlined text-base">add_circle</span>
@@ -796,6 +800,28 @@ export default function WordPressSites() {
                                       className="sr-only peer"
                                     />
                                     <div className="w-9 h-5 bg-fb-surface-hover peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-emerald-500"></div>
+                                  </div>
+                                </label>
+                              </div>
+                              <div className="md:col-span-4">
+                                <label className="flex items-center justify-between p-3.5 bg-fb-surface rounded-2xl cursor-pointer border border-amber-500/25">
+                                  <div>
+                                    <span className="text-xs font-bold text-amber-400 flex items-center gap-1.5">
+                                      <span className="material-symbols-outlined text-[16px]">filter_alt</span>
+                                      <span>Cào thông minh: Chỉ lấy bài chủ đề History bằng Tiếng Anh (Mặc định BẬT)</span>
+                                    </span>
+                                    <span className="text-[11px] text-fb-text-muted block mt-0.5">
+                                      Tự động lọc 2 lớp (Ngôn ngữ + Phân loại AI History) và gắn nhãn thời kỳ/chủ đề để phục vụ đăng bài bám sóng đề xuất. Các bài tiếng khác hoặc sai chủ đề sẽ tự động bỏ qua.
+                                    </span>
+                                  </div>
+                                  <div className="relative inline-flex items-center cursor-pointer shrink-0 ml-3">
+                                    <input
+                                      type="checkbox"
+                                      checked={englishHistoryOnly}
+                                      onChange={(e) => setEnglishHistoryOnly(e.target.checked)}
+                                      className="sr-only peer"
+                                    />
+                                    <div className="w-9 h-5 bg-fb-surface-hover peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-amber-500"></div>
                                   </div>
                                 </label>
                               </div>
@@ -1073,12 +1099,30 @@ export default function WordPressSites() {
                           </td>
                           <td className="py-3 px-3 text-center">
                             <span className={`inline-flex items-center gap-1 text-[10px] font-extrabold px-2.5 py-0.5 rounded-full ${
-                              item.status === 'SUCCESS' ? 'text-emerald-400 bg-emerald-500/15' : 'text-red-400 bg-red-500/15'
+                              item.status === 'SUCCESS'
+                                ? 'text-emerald-400 bg-emerald-500/15'
+                                : item.status === 'SKIPPED_NON_ENGLISH'
+                                  ? 'text-amber-400 bg-amber-500/15'
+                                  : item.status === 'SKIPPED_NON_HISTORY'
+                                    ? 'text-slate-300 bg-slate-500/20'
+                                    : 'text-red-400 bg-red-500/15'
                             }`}>
                               <span className="material-symbols-outlined text-xs">
-                                {item.status === 'SUCCESS' ? 'check_circle' : 'error'}
+                                {item.status === 'SUCCESS'
+                                  ? 'check_circle'
+                                  : item.status === 'SKIPPED_NON_ENGLISH'
+                                    ? 'translate'
+                                    : item.status === 'SKIPPED_NON_HISTORY'
+                                      ? 'filter_alt_off'
+                                      : 'error'}
                               </span>
-                              {item.status === 'SUCCESS' ? 'Thành công' : 'Thất bại'}
+                              {item.status === 'SUCCESS'
+                                ? 'Thành công'
+                                : item.status === 'SKIPPED_NON_ENGLISH'
+                                  ? 'Bỏ qua (Không phải EN)'
+                                  : item.status === 'SKIPPED_NON_HISTORY'
+                                    ? 'Bỏ qua (Không phải History)'
+                                    : 'Thất bại'}
                             </span>
                           </td>
                           <td className="py-3 px-3 text-right text-fb-text-muted text-xs">

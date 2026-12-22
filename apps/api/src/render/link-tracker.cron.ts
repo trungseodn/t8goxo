@@ -2,6 +2,11 @@ import { Injectable, Logger } from '@nestjs/common';
 import { Cron, CronExpression } from '@nestjs/schedule';
 import { Prisma } from '@prisma/client';
 import { ZTTEAM_VIDEO_LINK_VIEW_THRESHOLD } from '../common/ztteam_video_link.util';
+import {
+  ztteam_formatTopicLabel,
+  ztteam_inferTopicHeuristic,
+  ztteam_normalizeTopicMeta,
+} from '../common/ztteam_history_topic.util';
 import { ZTTeamFacebookService } from '../facebook/facebook.service';
 import { PrismaService } from '../prisma/prisma.service';
 
@@ -14,6 +19,92 @@ export class ZTTeamLinkViewTrackerCron {
     private readonly prisma: PrismaService,
     private readonly facebookService: ZTTeamFacebookService,
   ) {}
+
+  /**
+   * ZTTeam Smart Viral Topic Detector:
+   * Khi 1 bài đăng trên Page đạt ngưỡng viral (>= viral_view_threshold hoặc >= 500 views & >= 2.5x trung bình 10 bài gần nhất),
+   * tự động nhận diện chủ đề lịch sử đang được Facebook đề xuất và lưu vào profile của Fanpage
+   * để Crawler & Publisher ưu tiên đẩy thêm các bài History cùng chủ đề cho Page đó.
+   */
+  private async ztteam_evaluateViralTopicForPost(page: any, item: any, isImage: boolean, views: number) {
+    if (!page || page.smart_topic_mode === false || views < 500) return;
+
+    const threshold = Math.max(200, Number(page.viral_view_threshold || 1000));
+    let isViral = views >= threshold;
+
+    if (!isViral) {
+      const recentPosts = await this.prisma.ztteam_images.findMany({
+        where: {
+          page_id: page.id,
+          is_posted: true,
+          id: { not: item.id },
+          current_views: { gt: 0 },
+        },
+        orderBy: { posted_at: 'desc' },
+        take: 10,
+        select: { current_views: true },
+      });
+      if (recentPosts.length >= 3) {
+        const avgViews = recentPosts.reduce((sum, p) => sum + (p.current_views || 0), 0) / recentPosts.length;
+        if (avgViews > 0 && views >= Math.max(500, avgViews * 2.5)) {
+          isViral = true;
+        }
+      }
+    }
+
+    if (!isViral) return;
+
+    const topic = isImage && item.topic_era
+      ? ztteam_normalizeTopicMeta({
+          era: item.topic_era,
+          subtopic: item.topic_subtopic,
+          tags: Array.isArray(item.topic_tags) ? item.topic_tags : [],
+        })
+      : ztteam_inferTopicHeuristic(item.wp_post_title || '', item.ai_caption || '');
+
+    if (isImage && !item.topic_era) {
+      await this.prisma.ztteam_images.update({
+        where: { id: item.id },
+        data: {
+          topic_era: topic.era,
+          topic_subtopic: topic.subtopic,
+          topic_tags: topic.tags,
+        },
+      }).catch(() => {});
+    }
+
+    // Nếu Page đang bám 1 bài viral khác mới hơn trong vòng 24h có lượt xem cao hơn nhiều thì giữ nguyên bài mạnh hơn
+    if (
+      page.viral_source_post_id &&
+      page.viral_source_post_id !== item.id &&
+      page.viral_detected_at &&
+      Date.now() - new Date(page.viral_detected_at).getTime() < 24 * 3600_000
+    ) {
+      const currentLeader = await this.prisma.ztteam_images.findUnique({
+        where: { id: page.viral_source_post_id },
+        select: { current_views: true },
+      }).catch(() => null);
+      if (currentLeader && currentLeader.current_views > views * 1.25) {
+        return;
+      }
+    }
+
+    await this.prisma.ztteam_pages.update({
+      where: { id: page.id },
+      data: {
+        viral_topic_era: topic.era,
+        viral_topic_subtopic: topic.subtopic,
+        viral_topic_tags: topic.tags,
+        viral_source_post_id: item.id,
+        viral_detected_at: new Date(),
+      },
+    }).catch(() => {});
+
+    this.logger.log(
+      `[Viral Topic Detector] Page "${page.name}" đang được đề xuất chủ đề ${ztteam_formatTopicLabel(topic.era, topic.subtopic)} ` +
+      `(${views} views từ "${(item.wp_post_title || '').substring(0, 60)}").`,
+    );
+  }
 
   @Cron(CronExpression.EVERY_5_MINUTES)
   async ztteam_handleCron() {
@@ -56,6 +147,7 @@ export class ZTTeamLinkViewTrackerCron {
       );
 
       let attempts = 0;
+      let hitRateLimit = false;
       for (const { item, isImage } of candidates) {
         const { page, fb_post_id: postId, wp_post_url: articleUrl } = item;
         if (!page?.page_token_encrypted || !postId || !articleUrl) continue;
@@ -77,6 +169,8 @@ export class ZTTeamLinkViewTrackerCron {
 
           const where = { id: item.id, last_view_checked_at: checkedAt };
           await update({ where, data: { current_views: views } });
+          await this.ztteam_evaluateViralTopicForPost(page, item, isImage, views);
+
           if (views < ZTTEAM_VIDEO_LINK_VIEW_THRESHOLD) continue;
 
           const configuredPlacement = page.link_target_placement;
@@ -103,12 +197,64 @@ export class ZTTeamLinkViewTrackerCron {
             });
             this.logger.log(`Đã gắn link cho video ${videoId} sau ${views} lượt xem`);
           }
-          if (result.isRateLimit || attempts >= 3) break;
+          if (result.isRateLimit) {
+            hitRateLimit = true;
+            break;
+          }
+          if (attempts >= 3) break;
           await new Promise((resolve) => setTimeout(resolve, 3000));
         } catch (error: any) {
           const graphError = error.response?.data?.error;
           this.logger.warn(`Không thể kiểm tra hoặc gắn link cho video ${videoId}: ${graphError?.message || error.message}`);
-          if ([4, 17, 32, 368, 613].includes(graphError?.code)) break;
+          if ([4, 17, 32, 368, 613].includes(graphError?.code)) {
+            hitRateLimit = true;
+            break;
+          }
+        }
+      }
+
+      /**
+       * ZTTeam Smart Topic Wave Pass (72h):
+       * Quét bổ sung các video đã đăng trong 72h gần nhất (kể cả bài đã gắn link hoặc Page tắt link_mode)
+       * để không bỏ sót bất kỳ bài nào đang bùng nổ đề xuất trên Facebook.
+       */
+      if (!hitRateLimit) {
+        const viralWindowCutoff = new Date(Date.now() - 72 * 3600_000);
+        const viralCheckCutoff = new Date(Date.now() - 20 * 60_000);
+        const recentVideos = await this.prisma.ztteam_images.findMany({
+          where: {
+            is_posted: true,
+            posted_at: { gte: viralWindowCutoff },
+            fb_post_id: { not: null },
+            OR: [{ fb_video_id: { not: null } }, { video_url: { not: null } }],
+            page: { is_active: true, smart_topic_mode: true },
+            AND: [{ OR: [{ last_view_checked_at: null }, { last_view_checked_at: { lte: viralCheckCutoff } }] }],
+          },
+          include: { page: true },
+          orderBy: [{ last_view_checked_at: { sort: 'asc', nulls: 'first' } }, { posted_at: 'desc' }],
+          take: 12,
+        });
+
+        for (const item of recentVideos) {
+          if (!item.page?.page_token_encrypted || !item.fb_post_id) continue;
+          const videoId = item.fb_video_id ?? item.fb_post_id.replace(/^[^_]+_/, '');
+          try {
+            const views = await this.facebookService.ztteam_getVideoViews(videoId, item.page.page_token_encrypted);
+            await this.prisma.ztteam_images.update({
+              where: { id: item.id },
+              data: {
+                last_view_checked_at: new Date(),
+                ...(views !== null ? { current_views: views } : {}),
+              },
+            }).catch(() => {});
+
+            if (views !== null) {
+              await this.ztteam_evaluateViralTopicForPost(item.page, item, true, views);
+            }
+          } catch (error: any) {
+            const graphError = error.response?.data?.error;
+            if ([4, 17, 32, 368, 613].includes(graphError?.code)) break;
+          }
         }
       }
     } catch (error: any) {

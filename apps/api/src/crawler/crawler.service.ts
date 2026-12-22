@@ -11,6 +11,14 @@ import { ztteam_getNewsComment, ZTTEAM_NEWS_CAPTION_CTA } from '../common/ztteam
 import { ZTTeamAIService } from '../ai/ai.service';
 import { TelegramService } from '../telegram/telegram.service';
 import { ztteam_buildHtmlRewritePlan, ztteam_buildPlainRewritePlan, ztteam_buildPlainWithImagesPlan, ZTTeamRewritePlan } from './article-rewrite.util';
+import {
+  ztteam_checkEnglishHistoryHeuristic,
+  ztteam_inferTopicHeuristic,
+  ztteam_isViralProfileActive,
+  ztteam_scoreTopicAffinity,
+  ztteam_formatTopicLabel,
+  ZTTeamTopicMetadata,
+} from '../common/ztteam_history_topic.util';
 
 @Injectable()
 export class ZTTeamCrawlerService {
@@ -48,6 +56,7 @@ export class ZTTeamCrawlerService {
     forceRecreate?: boolean;
     keepContentImages?: boolean;
     aiRewrite?: boolean;
+    englishHistoryOnly?: boolean;
   }): Promise<{
     success: boolean;
     title: string;
@@ -58,6 +67,7 @@ export class ZTTeamCrawlerService {
     firstComment?: string;
     pageId?: string;
     imageId?: string;
+    topic?: ZTTeamTopicMetadata;
   }> {
     const {
       sourceUrl,
@@ -69,6 +79,7 @@ export class ZTTeamCrawlerService {
       forceRecreate = false,
       keepContentImages = true,
       aiRewrite = false,
+      englishHistoryOnly = true,
     } = params;
 
     this.logger.log(`Starting Crawl -> 2K AI Image -> WordPress -> Fanpage pipeline for: ${sourceUrl}`);
@@ -89,6 +100,44 @@ export class ZTTeamCrawlerService {
     const validation = this.fetcherService.ztteam_validateStoryArticle(storyTitle, cleanContent);
     if (!validation.isValid) {
       throw new HttpException(`Nội dung không đạt tiêu chuẩn bài viết (${validation.reason})`, HttpStatus.BAD_REQUEST);
+    }
+
+    /** 1.0A ZTTeam Smart English-Only History Gatekeeper (2 tầng: Heuristic + AI Classifier) */
+    let topicMeta: ZTTeamTopicMetadata = ztteam_inferTopicHeuristic(storyTitle, cleanContent);
+    if (englishHistoryOnly) {
+      const heuristicCheck = ztteam_checkEnglishHistoryHeuristic({
+        title: storyTitle,
+        content: cleanContent,
+        url: sourceUrl,
+      });
+      if (!heuristicCheck.passed) {
+        throw new HttpException(
+          `[${heuristicCheck.code || 'SKIPPED_NON_HISTORY'}] ${heuristicCheck.reason}`,
+          HttpStatus.BAD_REQUEST,
+        );
+      }
+
+      const aiCheck = await this.aiService.ztteam_classifyEnglishHistoryArticle(storyTitle, cleanContent);
+      if (!aiCheck.isEnglish) {
+        throw new HttpException(
+          `[SKIPPED_NON_ENGLISH] Bài viết không phải tiếng Anh (${aiCheck.reason})`,
+          HttpStatus.BAD_REQUEST,
+        );
+      }
+      if (!aiCheck.isHistory || aiCheck.confidence < 75) {
+        throw new HttpException(
+          `[SKIPPED_NON_HISTORY] Bài viết không thuộc chủ đề History (${aiCheck.confidence}% - ${aiCheck.reason})`,
+          HttpStatus.BAD_REQUEST,
+        );
+      }
+      topicMeta = {
+        era: aiCheck.era,
+        subtopic: aiCheck.subtopic,
+        tags: aiCheck.tags,
+      };
+      this.logger.log(
+        `[English History PASS] "${storyTitle.substring(0, 60)}" -> ${ztteam_formatTopicLabel(topicMeta.era, topicMeta.subtopic)} | tags=[${topicMeta.tags.join(', ')}] (${aiCheck.confidence}%)`,
+      );
     }
 
     /** 1.0 ZTTeam AI Rewrite (DeepSeek): Viết lại toàn bộ tiêu đề + nội dung, giữ giọng văn, độ dài, cách dẫn dắt.
@@ -302,27 +351,80 @@ export class ZTTeamCrawlerService {
 
       /** Bài viết hoàn toàn mới chưa từng xuất hiện trên bất kỳ Page nào */
       if (candidatePages.length > 0) {
-        /** Strict Round-Robin: Chọn duy nhất 1 Page lâu nhất chưa nhận bài */
         let chosenPage = candidatePages[0];
+        let assignReason = 'Round-Robin Độc Quyền';
+
         if (candidatePages.length > 1) {
-          const pageLastAssigned = await Promise.all(
+          const pageStats = await Promise.all(
             candidatePages.map(async (p) => {
-              const lastImage = await this.prisma.ztteam_images.findFirst({
-                where: { page_id: p.id },
-                orderBy: { created_at: 'desc' },
-                select: { created_at: true }
-              });
+              const [lastImage, pendingCount] = await Promise.all([
+                this.prisma.ztteam_images.findFirst({
+                  where: { page_id: p.id },
+                  orderBy: { created_at: 'desc' },
+                  select: { created_at: true, topic_era: true }
+                }),
+                this.prisma.ztteam_images.count({
+                  where: { page_id: p.id, is_posted: false, status: { in: ['QUEUED', 'RENDERING', 'COMPLETED'] } },
+                }),
+              ]);
+
+              const queueLimit = Math.max(1, Number(p.auto_queue_limit) || 5);
+              const hasViralWave = ztteam_isViralProfileActive(p);
+              const affinityScore = hasViralWave
+                ? ztteam_scoreTopicAffinity(
+                    {
+                      era: p.viral_topic_era,
+                      subtopic: p.viral_topic_subtopic,
+                      tags: p.viral_topic_tags,
+                    },
+                    topicMeta,
+                  )
+                : 0;
+
               return {
                 page: p,
                 lastTime: lastImage?.created_at ? new Date(lastImage.created_at).getTime() : 0,
+                lastEra: lastImage?.topic_era || null,
+                pendingCount,
+                hasCapacity: pendingCount < queueLimit,
+                hasViralWave,
+                affinityScore,
               };
             })
           );
-          pageLastAssigned.sort((a, b) => a.lastTime - b.lastTime);
-          chosenPage = pageLastAssigned[0].page;
+
+          // 1. Ưu tiên Fanpage đang ăn đề xuất và khớp chủ đề History (score >= 40) còn chỗ trong hàng đợi
+          const viralMatches = pageStats
+            .filter(s => s.hasViralWave && s.affinityScore >= 40 && s.hasCapacity)
+            .sort((a, b) => {
+              if (b.affinityScore !== a.affinityScore) return b.affinityScore - a.affinityScore;
+              if (a.pendingCount !== b.pendingCount) return a.pendingCount - b.pendingCount;
+              return a.lastTime - b.lastTime;
+            });
+
+          if (viralMatches.length > 0) {
+            const best = viralMatches[0];
+            chosenPage = best.page;
+            assignReason = `Smart Topic Match (${best.affinityScore}/100 • ${ztteam_formatTopicLabel(topicMeta.era, topicMeta.subtopic)})`;
+          } else {
+            // 2. Chế độ Explore / Round-Robin: ưu tiên Page còn chỗ, lâu nhất chưa nhận bài và khác era gần nhất
+            const withCapacity = pageStats.filter(s => s.hasCapacity);
+            const pool = withCapacity.length > 0 ? withCapacity : pageStats;
+            pool.sort((a, b) => {
+              const aDiffEra = a.lastEra && a.lastEra !== topicMeta.era ? 0 : 1;
+              const bDiffEra = b.lastEra && b.lastEra !== topicMeta.era ? 0 : 1;
+              if (a.lastTime === 0 && b.lastTime > 0) return -1;
+              if (b.lastTime === 0 && a.lastTime > 0) return 1;
+              if (Math.abs(a.lastTime - b.lastTime) < 10 * 60 * 1000 && aDiffEra !== bDiffEra) {
+                return aDiffEra - bDiffEra;
+              }
+              return a.lastTime - b.lastTime;
+            });
+            chosenPage = pool[0].page;
+          }
         }
         targetPages.push(chosenPage);
-        this.logger.log(`[Round-Robin Độc Quyền] Gán bài #${wpResult.id} duy nhất cho Page: ${chosenPage.name} (${chosenPage.id})`);
+        this.logger.log(`[${assignReason}] Gán bài #${wpResult.id} duy nhất cho Page: ${chosenPage.name} (${chosenPage.id})`);
       } else {
         this.logger.log(`Nguồn cào (Target site #${targetSiteId}) không có Fanpage nào liên kết active. Tự động chuyển bài viết sang Kho Đăng Thủ Công.`);
       }
@@ -378,6 +480,9 @@ export class ZTTeamCrawlerService {
             comment_step: 0,
             status: 'COMPLETED',
             video_status: shouldAutoQueueVideo ? 'PENDING' : 'NONE',
+            topic_era: topicMeta.era,
+            topic_subtopic: topicMeta.subtopic,
+            topic_tags: topicMeta.tags,
             created_at: new Date(), /** Update timestamp to reflect exact recent crawl/render time */
             updated_at: new Date(),
           },
@@ -396,6 +501,9 @@ export class ZTTeamCrawlerService {
             comment_step: 0,
             status: 'COMPLETED', /** Ready for publisher.cron to post to Facebook! */
             video_status: shouldAutoQueueVideo ? 'PENDING' : 'NONE',
+            topic_era: topicMeta.era,
+            topic_subtopic: topicMeta.subtopic,
+            topic_tags: topicMeta.tags,
           },
         });
       }
@@ -441,11 +549,11 @@ export class ZTTeamCrawlerService {
 
       this.logger.log(`Created Fanpage ready-to-post image item: ${imgRecord.id} for Page ${targetPage.id} (${targetPage.name})`);
 
-      /** ZTTeam: Nếu Fanpage cấu hình đăng Reel hoặc Mixed và chọn engine hook_image (mặc định), tự động render Video Hook sắc nét */
+      /** ZTTeam: Nếu Fanpage cấu hình đăng Reel hoặc Mixed và chọn engine render nội bộ, tự động render Video Reel sắc nét */
       if (shouldAutoQueueVideo) {
         const engine = (targetPage as any).video_engine || 'hook_image';
-        if (engine === 'hook_image' || engine === 'text_story') {
-          this.logger.log(`[Auto Video] Tự động render video ${engine} 10s cho bài viết ${imgRecord.id} (Page: ${targetPage.name})`);
+        if (engine === 'hook_image' || engine === 'text_story' || engine === 'stock_story') {
+          this.logger.log(`[Auto Video] Tự động render video ${engine} cho bài viết ${imgRecord.id} (Page: ${targetPage.name})`);
           this.hookVideoService.ztteam_renderHookVideo(imgRecord.id).catch(err => {
             this.logger.error(`[Auto Video Error] ${err.message}`);
           });
@@ -494,6 +602,9 @@ export class ZTTeamCrawlerService {
             comment_step: 0,
             status: 'COMPLETED',
             video_status: imgRecord.video_url ? 'COMPLETED' : 'PENDING',
+            topic_era: topicMeta.era,
+            topic_subtopic: topicMeta.subtopic,
+            topic_tags: topicMeta.tags,
             created_at: new Date(),
             updated_at: new Date(),
           },
@@ -513,6 +624,9 @@ export class ZTTeamCrawlerService {
             status: 'COMPLETED',
             video_status: 'PENDING',
             is_posted: false,
+            topic_era: topicMeta.era,
+            topic_subtopic: topicMeta.subtopic,
+            topic_tags: topicMeta.tags,
           },
         });
       }
@@ -608,6 +722,7 @@ export class ZTTeamCrawlerService {
       firstComment: primaryComment,
       pageId: primaryPage?.id,
       imageId: createdImageId,
+      topic: topicMeta,
     };
   }
 
@@ -662,13 +777,14 @@ export class ZTTeamCrawlerService {
     }
   }
 
-  async ztteam_createSource(siteId: string, data: { sourceUrl: string; sourceCategory: string; frequencyCron: string; addLinkToComment?: boolean; batchSize?: number; keepContentImages?: boolean; aiRewrite?: boolean }) {
+  async ztteam_createSource(siteId: string, data: { sourceUrl: string; sourceCategory: string; frequencyCron: string; addLinkToComment?: boolean; batchSize?: number; keepContentImages?: boolean; aiRewrite?: boolean; englishHistoryOnly?: boolean }) {
     try {
       const extractRules = {
         addLinkToComment: data.addLinkToComment !== undefined ? data.addLinkToComment : true,
         batchSize: data.batchSize ? Math.max(1, Math.min(10, Number(data.batchSize))) : 1,
         keepContentImages: data.keepContentImages !== undefined ? Boolean(data.keepContentImages) : true,
         aiRewrite: Boolean(data.aiRewrite),
+        englishHistoryOnly: data.englishHistoryOnly !== undefined ? Boolean(data.englishHistoryOnly) : true,
       };
       return await this.prisma.ztteam_crawl_sources.create({
         data: {
@@ -686,7 +802,7 @@ export class ZTTeamCrawlerService {
     }
   }
 
-  async ztteam_updateSource(sourceId: string, data: { sourceUrl: string; sourceCategory: string; frequencyCron: string; addLinkToComment?: boolean; batchSize?: number; keepContentImages?: boolean; aiRewrite?: boolean }) {
+  async ztteam_updateSource(sourceId: string, data: { sourceUrl: string; sourceCategory: string; frequencyCron: string; addLinkToComment?: boolean; batchSize?: number; keepContentImages?: boolean; aiRewrite?: boolean; englishHistoryOnly?: boolean }) {
     const existing = await this.prisma.ztteam_crawl_sources.findUnique({ where: { id: sourceId } });
     let extractRules: any = {};
     try {
@@ -707,6 +823,9 @@ export class ZTTeamCrawlerService {
     }
     if (data.aiRewrite !== undefined) {
       extractRules.aiRewrite = Boolean(data.aiRewrite);
+    }
+    if (data.englishHistoryOnly !== undefined) {
+      extractRules.englishHistoryOnly = Boolean(data.englishHistoryOnly);
     }
 
     return this.prisma.ztteam_crawl_sources.update({

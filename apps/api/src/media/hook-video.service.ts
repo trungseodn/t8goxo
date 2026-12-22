@@ -2,6 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { ZTTeamAIService } from '../ai/ai.service';
 import { ZTTeamBgmService } from './bgm.service';
+import { ZTTeamStockVideoService } from './stock-video.service';
 import { TelegramService, ztteam_extractErrorMessage } from '../telegram/telegram.service';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { ztteam_getVideosPath, ztteam_getImagesPath, ztteam_getSourceOriginalsPath } from '../common/ztteam_storage.util';
@@ -267,6 +268,588 @@ export function ztteam_getTextStoryTheme(pageIdOrName?: string) {
   return ZTTEAM_TEXT_STORY_THEMES[index];
 }
 
+/**
+ * ZTTeam Stock Video Story Card Themes (6 bộ màu chuẩn Editorial, TUYỆT ĐỐI KHÔNG Hồng/Tím)
+ */
+export interface ZTTeamStockCardTheme {
+  id: string;
+  name: string;
+  panelBg: string;
+  textColor: string;
+  highlightColor: string;
+  barColor: string;
+  cardBorder: string;
+  isLight: boolean;
+}
+
+export const ZTTEAM_STOCK_CARD_THEMES: ZTTeamStockCardTheme[] = [
+  {
+    id: 'dark_navy_gold',
+    name: 'Dark Navy & Gold (Kinh điển)',
+    panelBg: '#0B2447',
+    textColor: '#F8FAFC',
+    highlightColor: '#FACC15',
+    barColor: '#FACC15',
+    cardBorder: 'rgba(255, 255, 255, 0.14)',
+    isLight: false,
+  },
+  {
+    id: 'vintage_parchment_crimson',
+    name: 'Vintage Parchment & Crimson (Báo cổ)',
+    panelBg: '#F3E5CE',
+    textColor: '#111827',
+    highlightColor: '#991B1B',
+    barColor: '#B91C1C',
+    cardBorder: 'rgba(120, 53, 15, 0.25)',
+    isLight: true,
+  },
+  {
+    id: 'deep_forest_amber',
+    name: 'Deep Forest & Amber (Quân sự cổ)',
+    panelBg: '#07271D',
+    textColor: '#F8FAFC',
+    highlightColor: '#FBBF24',
+    barColor: '#F59E0B',
+    cardBorder: 'rgba(251, 191, 36, 0.22)',
+    isLight: false,
+  },
+  {
+    id: 'obsidian_gold',
+    name: 'Obsidian Slate & Gold (Tư liệu tối)',
+    panelBg: '#111827',
+    textColor: '#F1F5F9',
+    highlightColor: '#F59E0B',
+    barColor: '#F59E0B',
+    cardBorder: 'rgba(245, 158, 11, 0.22)',
+    isLight: false,
+  },
+  {
+    id: 'warm_ivory_navy',
+    name: 'Warm Ivory & Royal Blue (Trang sách)',
+    panelBg: '#F7F3EA',
+    textColor: '#0F172A',
+    highlightColor: '#1D4ED8',
+    barColor: '#1D4ED8',
+    cardBorder: 'rgba(15, 23, 42, 0.18)',
+    isLight: true,
+  },
+  {
+    id: 'espresso_champagne',
+    name: 'Smoked Espresso & Champagne (Cổ điển)',
+    panelBg: '#23150B',
+    textColor: '#FEF9EE',
+    highlightColor: '#FCD34D',
+    barColor: '#EAB308',
+    cardBorder: 'rgba(252, 211, 77, 0.22)',
+    isLight: false,
+  },
+];
+
+/**
+ * ZTTeam Compact Banner Headline Styles (8 mẫu gọn tinh tế trên ảnh + none)
+ */
+export const ZTTEAM_STOCK_BANNER_STYLES = [
+  { id: 'classic_breaking', name: 'Classic Breaking (Vàng + Đỏ)' },
+  { id: 'gold_tape', name: 'Gold Archive Tape (Dải vàng + Đỏ)' },
+  { id: 'navy_ribbon', name: 'Navy Ribbon (Xanh hải quân + Vàng)' },
+  { id: 'vintage_stamp', name: 'Vintage Newspaper (Tem báo cổ)' },
+  { id: 'emerald_intel', name: 'Declassified Intel (Hồ sơ mật xanh rêu)' },
+  { id: 'cinema_lower_third', name: 'Cinema Lower-Third (Kính tối + Thanh đỏ)' },
+  { id: 'bronze_chronicle', name: 'Bronze Chronicle (Đồng cổ viền vàng)' },
+  { id: 'clean_minimal', name: 'Clean Editorial Scrim (Tối giản lộ ảnh)' },
+] as const;
+
+export type ZTTeamStockBannerStyleId =
+  | (typeof ZTTEAM_STOCK_BANNER_STYLES)[number]['id']
+  | 'none'
+  | 'auto';
+
+function ztteam_hashString(seed: string): number {
+  let hash = 0;
+  for (let i = 0; i < seed.length; i++) {
+    hash = (hash << 5) - hash + seed.charCodeAt(i);
+    hash |= 0;
+  }
+  return Math.abs(hash);
+}
+
+export function ztteam_resolveStockCardTheme(preferred?: string | null, seed = 'ztteam'): ZTTeamStockCardTheme {
+  if (preferred && preferred !== 'auto') {
+    const exact = ZTTEAM_STOCK_CARD_THEMES.find((t) => t.id === preferred);
+    if (exact) return exact;
+  }
+  const idx = ztteam_hashString(seed) % ZTTEAM_STOCK_CARD_THEMES.length;
+  return ZTTEAM_STOCK_CARD_THEMES[idx];
+}
+
+export function ztteam_resolveStockBannerStyle(preferred?: string | null, seed = 'ztteam'): string {
+  if (preferred && preferred !== 'auto') {
+    if (preferred === 'none') return 'none';
+    const exact = ZTTEAM_STOCK_BANNER_STYLES.find((b) => b.id === preferred);
+    if (exact) return exact.id;
+  }
+  // Chế độ auto: ~20% sạch không banner (giống mẫu 1) và ~80% luân phiên 8 mẫu banner gọn
+  const h = ztteam_hashString(seed + ':banner');
+  if (h % 5 === 0) return 'none';
+  return ZTTEAM_STOCK_BANNER_STYLES[h % ZTTEAM_STOCK_BANNER_STYLES.length].id;
+}
+
+function ztteam_escapeHtml(text: string): string {
+  return String(text || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+/**
+ * Xây dựng HTML overlay trong suốt 1080x1920 cho Stock Video Story Card (920x1560 tại x=80, y=120)
+ * Giữ khung gọn để lộ nhiều video stock chuyển động ở cả 4 cạnh và hiển thị 8 mẫu Banner Headline gọn đẹp.
+ */
+export function ztteam_buildStockStoryHtml(params: {
+  theme: ZTTeamStockCardTheme;
+  bannerStyle: string;
+  kicker?: string;
+  headline?: string;
+  paragraphs: string[];
+  fontSize: number;
+  lineHeight: number;
+  paragraphGap: number;
+}): string {
+  const { theme, bannerStyle, kicker, headline, paragraphs, fontSize, lineHeight, paragraphGap } = params;
+  const safeKicker = ztteam_escapeHtml((kicker || '').trim().toUpperCase());
+  const safeHeadline = ztteam_escapeHtml((headline || '').trim().toUpperCase());
+  const showBanner = bannerStyle !== 'none' && safeHeadline.length > 0;
+
+  let bannerMarkup = '';
+  if (showBanner) {
+    switch (bannerStyle) {
+      case 'gold_tape':
+        bannerMarkup = `
+          <div class="banner-wrap banner-gold-tape">
+            ${safeKicker ? `<div class="bt-kicker">${safeKicker}</div>` : ''}
+            <div class="bt-main">${safeHeadline}</div>
+          </div>`;
+        break;
+      case 'navy_ribbon':
+        bannerMarkup = `
+          <div class="banner-wrap banner-navy-ribbon">
+            ${safeKicker ? `<div class="bn-kicker">${safeKicker}</div>` : ''}
+            <div class="bn-main">${safeHeadline}</div>
+          </div>`;
+        break;
+      case 'vintage_stamp':
+        bannerMarkup = `
+          <div class="banner-wrap banner-vintage-stamp">
+            ${safeKicker ? `<div class="bv-kicker">${safeKicker}</div>` : ''}
+            <div class="bv-main">${safeHeadline}</div>
+          </div>`;
+        break;
+      case 'emerald_intel':
+        bannerMarkup = `
+          <div class="banner-wrap banner-emerald-intel">
+            ${safeKicker ? `<div class="be-kicker">${safeKicker}</div>` : ''}
+            <div class="be-main">${safeHeadline}</div>
+          </div>`;
+        break;
+      case 'cinema_lower_third':
+        bannerMarkup = `
+          <div class="banner-wrap banner-cinema-lt">
+            <div class="bc-pillar"></div>
+            <div class="bc-body">
+              ${safeKicker ? `<div class="bc-kicker">${safeKicker}</div>` : ''}
+              <div class="bc-main">${safeHeadline}</div>
+            </div>
+          </div>`;
+        break;
+      case 'bronze_chronicle':
+        bannerMarkup = `
+          <div class="banner-wrap banner-bronze-chronicle">
+            ${safeKicker ? `<div class="bb-kicker">${safeKicker}</div>` : ''}
+            <div class="bb-main">${safeHeadline}</div>
+          </div>`;
+        break;
+      case 'clean_minimal':
+        bannerMarkup = `
+          <div class="banner-scrim-only">
+            ${safeKicker ? `<div class="bm-kicker">${safeKicker}</div>` : ''}
+            <div class="bm-main">${safeHeadline}</div>
+          </div>`;
+        break;
+      case 'classic_breaking':
+      default:
+        bannerMarkup = `
+          <div class="banner-wrap banner-classic-breaking">
+            ${safeKicker ? `<div class="bk-kicker">${safeKicker}</div>` : ''}
+            <div class="bk-main">${safeHeadline}</div>
+          </div>`;
+        break;
+    }
+  }
+
+  return `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@700;800;900&family=Montserrat:wght@600;700;800;900&display=swap" rel="stylesheet">
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      width: 1080px;
+      height: 1920px;
+      background: transparent;
+      font-family: 'Montserrat', sans-serif !important;
+      overflow: hidden;
+      position: relative;
+    }
+
+    /** THẺ STORY CARD GỌN 920x1560 TẠI (80, 120) -> LỘ NHIỀU VIDEO STOCK 4 CẠNH (L/R=80px, T=120px, B=240px) */
+    .story-card-shell {
+      position: absolute;
+      top: 120px;
+      left: 80px;
+      width: 920px;
+      height: 1560px;
+      box-shadow: 0 24px 64px rgba(0, 0, 0, 0.65), 0 0 0 2px ${theme.cardBorder};
+      border-bottom-left-radius: 16px;
+      border-bottom-right-radius: 16px;
+      overflow: hidden;
+      background: transparent;
+    }
+
+    /** CỬA SỔ ẢNH LỊCH SỬ TRONG SUỐT 920x560 (ĐỂ LỘ ẢNH KEN BURNS TỪ FFMPEG BÊN DƯỚI) */
+    .photo-window {
+      position: relative;
+      width: 920px;
+      height: 560px;
+      background: transparent;
+      overflow: hidden;
+    }
+
+    /** VÙNG NỘI DUNG VĂN BẢN EDITORIAL 920x1000 */
+    .text-panel {
+      position: relative;
+      width: 920px;
+      height: 1000px;
+      background: ${theme.panelBg};
+      padding: 36px 44px 36px 44px;
+      display: flex;
+      flex-direction: column;
+      justify-content: flex-start;
+      overflow: hidden;
+    }
+
+    .story-body {
+      width: 100%;
+      display: flex;
+      flex-direction: column;
+      gap: ${paragraphGap}px;
+      overflow-wrap: anywhere;
+    }
+
+    .story-p {
+      font-family: 'Montserrat', sans-serif;
+      font-size: ${fontSize}px;
+      font-weight: 700;
+      line-height: ${lineHeight};
+      color: ${theme.textColor};
+      text-align: left;
+      letter-spacing: -0.25px;
+      ${theme.isLight ? '' : 'text-shadow: 0 1px 4px rgba(0, 0, 0, 0.35);'}
+    }
+
+    .hl {
+      color: ${theme.highlightColor} !important;
+      font-weight: 800;
+    }
+
+    /* =====================================================================
+     * 8 MẪU COMPACT BANNER HEADLINE (CAO CHỈ ~68-96px, GIỮ >83% ẢNH THOÁNG)
+     * ===================================================================== */
+    .banner-wrap {
+      position: absolute;
+      left: 16px;
+      right: 16px;
+      bottom: 14px;
+      display: flex;
+      flex-direction: column;
+      align-items: flex-start;
+      pointer-events: none;
+    }
+
+    /* 1. Classic Breaking (Nhỏ gọn hơn mẫu 2: kicker vàng + thanh đỏ đậm chữ trắng) */
+    .banner-classic-breaking .bk-kicker {
+      font-family: 'Barlow Condensed', sans-serif;
+      font-size: 25px;
+      font-weight: 900;
+      letter-spacing: 0.6px;
+      line-height: 1.05;
+      color: #FACC15;
+      background: rgba(8, 12, 18, 0.88);
+      padding: 4px 12px 3px 12px;
+      border-top-left-radius: 4px;
+      border-top-right-radius: 4px;
+      text-shadow: 0 2px 6px rgba(0, 0, 0, 0.9);
+      max-width: 100%;
+    }
+    .banner-classic-breaking .bk-main {
+      font-family: 'Barlow Condensed', sans-serif;
+      font-size: 42px;
+      font-weight: 900;
+      letter-spacing: 0.4px;
+      line-height: 1.04;
+      color: #FFFFFF;
+      background: #C81E1E;
+      padding: 5px 15px 6px 15px;
+      border-radius: 0 4px 4px 4px;
+      box-shadow: 0 6px 18px rgba(0, 0, 0, 0.55);
+      max-width: 100%;
+    }
+
+    /* 2. Gold Archive Tape */
+    .banner-gold-tape .bt-kicker {
+      font-family: 'Montserrat', sans-serif;
+      font-size: 17px;
+      font-weight: 800;
+      letter-spacing: 1px;
+      color: #FACC15;
+      background: #111827;
+      padding: 3px 10px;
+      border-left: 5px solid #B91C1C;
+    }
+    .banner-gold-tape .bt-main {
+      font-family: 'Barlow Condensed', sans-serif;
+      font-size: 38px;
+      font-weight: 900;
+      line-height: 1.05;
+      color: #0F172A;
+      background: #EAB308;
+      padding: 5px 14px;
+      border-left: 5px solid #B91C1C;
+      box-shadow: 0 6px 18px rgba(0, 0, 0, 0.5);
+    }
+
+    /* 3. Navy Ribbon */
+    .banner-navy-ribbon {
+      background: rgba(11, 36, 71, 0.94);
+      padding: 8px 16px 9px 16px;
+      border-left: 6px solid #FACC15;
+      border-bottom: 3px solid #FACC15;
+      border-radius: 4px;
+      box-shadow: 0 8px 20px rgba(0, 0, 0, 0.55);
+      max-width: calc(100% - 32px);
+      right: auto;
+    }
+    .banner-navy-ribbon .bn-kicker {
+      font-family: 'Montserrat', sans-serif;
+      font-size: 16px;
+      font-weight: 800;
+      letter-spacing: 1.1px;
+      color: #FACC15;
+      margin-bottom: 2px;
+    }
+    .banner-navy-ribbon .bn-main {
+      font-family: 'Barlow Condensed', sans-serif;
+      font-size: 38px;
+      font-weight: 800;
+      line-height: 1.04;
+      color: #FFFFFF;
+      letter-spacing: 0.4px;
+    }
+
+    /* 4. Vintage Newspaper Stamp */
+    .banner-vintage-stamp .bv-kicker {
+      font-family: 'Montserrat', sans-serif;
+      font-size: 16px;
+      font-weight: 800;
+      letter-spacing: 1px;
+      color: #FFFBEB;
+      background: #991B1B;
+      padding: 3px 10px;
+    }
+    .banner-vintage-stamp .bv-main {
+      font-family: 'Barlow Condensed', sans-serif;
+      font-size: 37px;
+      font-weight: 900;
+      line-height: 1.05;
+      color: #111827;
+      background: #FEF3C7;
+      padding: 5px 14px;
+      border: 2px solid #92400E;
+      box-shadow: 0 6px 16px rgba(0, 0, 0, 0.45);
+    }
+
+    /* 5. Declassified Emerald Intel */
+    .banner-emerald-intel {
+      background: rgba(6, 78, 59, 0.94);
+      padding: 7px 15px 8px 15px;
+      border-left: 6px solid #FBBF24;
+      border-top: 1px solid rgba(251, 191, 36, 0.45);
+      box-shadow: 0 8px 20px rgba(0, 0, 0, 0.55);
+      right: auto;
+      max-width: calc(100% - 32px);
+    }
+    .banner-emerald-intel .be-kicker {
+      font-family: 'Montserrat', sans-serif;
+      font-size: 16px;
+      font-weight: 800;
+      letter-spacing: 1.4px;
+      color: #FCD34D;
+      margin-bottom: 2px;
+    }
+    .banner-emerald-intel .be-main {
+      font-family: 'Barlow Condensed', sans-serif;
+      font-size: 37px;
+      font-weight: 800;
+      line-height: 1.04;
+      color: #F8FAFC;
+      letter-spacing: 0.4px;
+    }
+
+    /* 6. Cinema Lower-Third */
+    .banner-cinema-lt {
+      flex-direction: row;
+      align-items: stretch;
+      background: rgba(9, 14, 23, 0.86);
+      border-radius: 6px;
+      overflow: hidden;
+      box-shadow: 0 8px 22px rgba(0, 0, 0, 0.58);
+      right: auto;
+      max-width: calc(100% - 32px);
+    }
+    .banner-cinema-lt .bc-pillar {
+      width: 8px;
+      background: #DC2626;
+      flex-shrink: 0;
+    }
+    .banner-cinema-lt .bc-body {
+      padding: 7px 16px 8px 14px;
+      display: flex;
+      flex-direction: column;
+    }
+    .banner-cinema-lt .bc-kicker {
+      font-family: 'Montserrat', sans-serif;
+      font-size: 16px;
+      font-weight: 800;
+      letter-spacing: 0.9px;
+      color: #FACC15;
+      margin-bottom: 2px;
+    }
+    .banner-cinema-lt .bc-main {
+      font-family: 'Barlow Condensed', sans-serif;
+      font-size: 37px;
+      font-weight: 800;
+      line-height: 1.04;
+      color: #FFFFFF;
+    }
+
+    /* 7. Antique Bronze Chronicle */
+    .banner-bronze-chronicle {
+      background: rgba(69, 32, 11, 0.94);
+      padding: 7px 16px 8px 16px;
+      border-top: 2px solid #FCD34D;
+      border-bottom: 2px solid #FCD34D;
+      box-shadow: 0 8px 20px rgba(0, 0, 0, 0.55);
+      right: auto;
+      max-width: calc(100% - 32px);
+    }
+    .banner-bronze-chronicle .bb-kicker {
+      font-family: 'Montserrat', sans-serif;
+      font-size: 15px;
+      font-weight: 800;
+      letter-spacing: 1.3px;
+      color: #FCD34D;
+      margin-bottom: 2px;
+    }
+    .banner-bronze-chronicle .bb-main {
+      font-family: 'Barlow Condensed', sans-serif;
+      font-size: 37px;
+      font-weight: 800;
+      line-height: 1.04;
+      color: #FEFCE8;
+    }
+
+    /* 8. Clean Editorial Scrim (Tối giản lộ ảnh tối đa) */
+    .banner-scrim-only {
+      position: absolute;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      padding: 28px 22px 14px 22px;
+      background: linear-gradient(180deg, rgba(0, 0, 0, 0) 0%, rgba(0, 0, 0, 0.72) 55%, rgba(0, 0, 0, 0.88) 100%);
+      display: flex;
+      flex-direction: column;
+      align-items: flex-start;
+    }
+    .banner-scrim-only .bm-kicker {
+      font-family: 'Montserrat', sans-serif;
+      font-size: 17px;
+      font-weight: 800;
+      letter-spacing: 1.1px;
+      color: #FACC15;
+      text-shadow: 0 2px 6px rgba(0, 0, 0, 0.9);
+      margin-bottom: 2px;
+    }
+    .banner-scrim-only .bm-main {
+      font-family: 'Barlow Condensed', sans-serif;
+      font-size: 38px;
+      font-weight: 900;
+      line-height: 1.04;
+      color: #FFFFFF;
+      text-shadow: 0 3px 10px rgba(0, 0, 0, 0.95);
+    }
+
+    /** PHÂN LỚP HIỆN CHỮ THEO NHỊP ĐỌC */
+    body.stage-0 .stage-1-el,
+    body.stage-0 .stage-2-el {
+      visibility: hidden !important;
+    }
+
+    body.stage-1 .story-card-shell {
+      box-shadow: none !important;
+    }
+    body.stage-1 .photo-window,
+    body.stage-1 .stage-0-el,
+    body.stage-1 .stage-2-el {
+      visibility: hidden !important;
+    }
+    body.stage-1 .text-panel {
+      background: transparent !important;
+    }
+
+    body.stage-2 .story-card-shell {
+      box-shadow: none !important;
+    }
+    body.stage-2 .photo-window,
+    body.stage-2 .stage-0-el,
+    body.stage-2 .stage-1-el {
+      visibility: hidden !important;
+    }
+    body.stage-2 .text-panel {
+      background: transparent !important;
+    }
+  </style>
+</head>
+<body>
+  <div class="story-card-shell">
+    <div class="photo-window">
+      ${bannerMarkup}
+    </div>
+    <div class="text-panel">
+      <div class="story-body">
+        ${paragraphs.map((p, idx) => {
+          const stageCls = idx === 0 ? 'stage-0-el' : (idx === 1 ? 'stage-1-el' : 'stage-2-el');
+          return `<p class="story-p ${stageCls}">${p}</p>`;
+        }).join('\n        ')}
+      </div>
+    </div>
+  </div>
+</body>
+</html>`;
+}
+
 @Injectable()
 export class ZTTeamHookVideoService {
   private readonly logger = new Logger('ZTTeamHookVideoService');
@@ -275,6 +858,7 @@ export class ZTTeamHookVideoService {
     private readonly prisma: PrismaService,
     private readonly aiService: ZTTeamAIService,
     private readonly bgmService: ZTTeamBgmService,
+    private readonly stockVideoService: ZTTeamStockVideoService,
     private readonly telegramService: TelegramService,
     private readonly eventEmitter: EventEmitter2,
   ) { }
@@ -304,7 +888,13 @@ export class ZTTeamHookVideoService {
 
   async ztteam_renderHookVideo(
     imageId: string,
-    options?: { bgmFilename?: string; forceRegenHook?: boolean; videoEngine?: string }
+    options?: {
+      bgmFilename?: string;
+      forceRegenHook?: boolean;
+      videoEngine?: string;
+      stockCardTheme?: string;
+      stockBannerStyle?: string;
+    }
   ): Promise<{ success: boolean; videoUrl?: string; error?: string }> {
     this.queueLength++;
     this.logger.log(`[HookVideoQueue] Nhận yêu cầu render video cho bài ${imageId} (Đang chờ trong hàng đợi: ${this.queueLength})`);
@@ -327,9 +917,15 @@ export class ZTTeamHookVideoService {
    */
   private async executeRenderHookVideo(
     imageId: string,
-    options?: { bgmFilename?: string; forceRegenHook?: boolean; videoEngine?: string }
+    options?: {
+      bgmFilename?: string;
+      forceRegenHook?: boolean;
+      videoEngine?: string;
+      stockCardTheme?: string;
+      stockBannerStyle?: string;
+    }
   ): Promise<{ success: boolean; videoUrl?: string; error?: string }> {
-    this.logger.log(`===== START HOOK/TEXT STORY VIDEO RENDER: image=${imageId} =====`);
+    this.logger.log(`===== START HOOK/TEXT/STOCK STORY VIDEO RENDER: image=${imageId} =====`);
 
     const imageRecord = await this.prisma.ztteam_images.findUnique({
       where: { id: imageId },
@@ -431,6 +1027,283 @@ export class ZTTeamHookVideoService {
         } catch (e: any) {
           this.logger.warn(`Không thể nạp avatar cho Fanpage "${pageName}": ${e?.message || e}`);
         }
+      }
+
+      /** =========================================================================
+       * NHÁNH 0: ĐỊNH DẠNG STOCK STORY REEL (VIDEO STOCK NỀN CHUYỂN ĐỘNG + STORY CARD GỌN + 8 MẪU BANNER HEADLINE)
+       * ========================================================================= */
+      if (engine === 'stock_story') {
+        const pageKey = imageRecord.page?.id || imageRecord.page?.name || imageRecord.page_id || 'ztteam_stock';
+        const seed = `${pageKey}:${imageId}`;
+        const preferredTheme = options?.stockCardTheme || (imageRecord.page as any)?.stock_card_theme || 'auto';
+        const preferredBanner = options?.stockBannerStyle || (imageRecord.page as any)?.stock_banner_style || 'auto';
+
+        const cardTheme = ztteam_resolveStockCardTheme(preferredTheme, seed);
+        const bannerStyle = ztteam_resolveStockBannerStyle(preferredBanner, seed);
+        this.logger.log(
+          `[Stock Story Reel] Page "${pageName}" -> Theme: ${cardTheme.id}, Banner: ${bannerStyle}`,
+        );
+
+        const rawStory = imageRecord.ai_caption || imageRecord.wp_post_title || '';
+        const aiResult = await this.aiService.ztteam_generateReelHookStory(
+          imageRecord.wp_post_title || 'Compelling History Story',
+          rawStory,
+        );
+        const paragraphs: string[] =
+          Array.isArray(aiResult.paragraphs) && aiResult.paragraphs.length > 0
+            ? aiResult.paragraphs
+            : [aiResult.hookHtml];
+
+        let bannerKicker = '';
+        let bannerHeadline = '';
+        if (bannerStyle !== 'none') {
+          const bannerData = await this.aiService.ztteam_generateCompactBannerHeadline(
+            imageRecord.wp_post_title || '',
+            rawStory,
+          );
+          bannerKicker = bannerData.kicker;
+          bannerHeadline = bannerData.headline;
+        }
+
+        const plainText = (aiResult.hookHtml || paragraphs.join(' ')).replace(/<[^>]*>?/gm, '');
+        const wordCount = Math.max(20, plainText.trim().split(/\s+/).length);
+
+        let fontSize = 35;
+        let lineHeight = 1.38;
+        let paragraphGap = 20;
+        if (wordCount <= 65) {
+          fontSize = 38;
+          lineHeight = 1.42;
+          paragraphGap = 22;
+        } else if (wordCount > 95) {
+          fontSize = 31;
+          lineHeight = 1.34;
+          paragraphGap = 16;
+        }
+
+        const htmlContent = ztteam_buildStockStoryHtml({
+          theme: cardTheme,
+          bannerStyle,
+          kicker: bannerKicker,
+          headline: bannerHeadline,
+          paragraphs,
+          fontSize,
+          lineHeight,
+          paragraphGap,
+        });
+
+        browser = await puppeteer.launch({
+          headless: true,
+          executablePath: process.env.PUPPETEER_EXECUTABLE_PATH || undefined,
+          args: [
+            '--no-sandbox',
+            '--disable-setuid-sandbox',
+            '--disable-dev-shm-usage',
+            '--disable-gpu',
+            '--disable-breakpad',
+            '--disable-software-rasterizer',
+            '--disable-background-networking',
+          ],
+        });
+        const page = await browser.newPage();
+        await page.setViewport({ width: 1080, height: 1920, deviceScaleFactor: 1 });
+        await page.setContent(htmlContent, { waitUntil: 'load' });
+        await page.evaluateHandle('document.fonts.ready');
+        await page.evaluate(() => {
+          const panel = document.querySelector<HTMLElement>('.text-panel');
+          const body = document.querySelector<HTMLElement>('.story-body');
+          if (!panel || !body) return;
+          const ps = Array.from(body.querySelectorAll<HTMLElement>('.story-p'));
+          if (!ps.length) return;
+          const available = panel.clientHeight - 72;
+          let fsPx = parseFloat(getComputedStyle(ps[0]).fontSize);
+          while (body.scrollHeight > available && fsPx > 24) {
+            fsPx -= 1;
+            ps.forEach((p) => { p.style.fontSize = `${fsPx}px`; });
+          }
+        });
+
+        const hasStage1 = paragraphs.length >= 2;
+        const hasStage2 = paragraphs.length >= 3;
+
+        const stage0PngPath = path.join(tempDir, 'stock_story_stage0.png');
+        const stage1PngPath = path.join(tempDir, 'stock_story_stage1.png');
+        const stage2PngPath = path.join(tempDir, 'stock_story_stage2.png');
+
+        await page.evaluate(() => { document.body.className = 'stage-0'; });
+        await page.screenshot({ path: stage0PngPath, omitBackground: true, type: 'png' });
+
+        if (hasStage1) {
+          await page.evaluate(() => { document.body.className = 'stage-1'; });
+          await page.screenshot({ path: stage1PngPath, omitBackground: true, type: 'png' });
+        }
+        if (hasStage2) {
+          await page.evaluate(() => { document.body.className = 'stage-2'; });
+          await page.screenshot({ path: stage2PngPath, omitBackground: true, type: 'png' });
+        }
+
+        await browser.close();
+        browser = null;
+
+        if (!fs.existsSync(stage0PngPath)) {
+          throw new Error('Lỗi Puppeteer: Không thể xuất lớp overlay cho Stock Story Reel.');
+        }
+
+        const preferredBgm = options?.bgmFilename || imageRecord.page?.default_bgm || null;
+        const audioPath = this.bgmService.ztteam_resolveBgmPath(preferredBgm);
+        const stockVideoPath = await this.stockVideoService.ztteam_resolveStockVideoPath();
+
+        const videosDir = ztteam_getVideosPath();
+        if (!fs.existsSync(videosDir)) {
+          fs.mkdirSync(videosDir, { recursive: true });
+        }
+
+        const timestamp = Date.now();
+        const outputFilename = `stock_story_reel_${imageId}_${timestamp}.mp4`;
+        const outputVideoPath = path.join(videosDir, outputFilename);
+
+        const duration = Math.min(22, Math.max(12, Math.ceil(wordCount / 5.2)));
+        const { startSec, loopArg } = await this.ztteam_getAudioSlice(audioPath, duration);
+
+        const motionVariant = Math.floor(Math.random() * 4);
+        const frames = duration * 30;
+        const progress = `on/${frames - 1}`;
+        const zoom = [
+          `1+0.12*${progress}`,
+          `1.12-0.12*${progress}`,
+          `1.10+0.05*${progress}`,
+          `1.10+0.05*${progress}`,
+        ][motionVariant];
+        const pan = ['0.5', '0.5', progress, `(1-${progress})`][motionVariant];
+        const kenBurnsFilter = `zoompan=z='${zoom}':x='(iw-iw/zoom)*${pan}':y='(ih-ih/zoom)/2':d=${frames}:s=920x560:fps=30`;
+
+        const stage1At = Number((duration * 0.22).toFixed(2));
+        const stage2At = Number((duration * 0.48).toFixed(2));
+        const barColorHex = cardTheme.barColor.replace('#', '0x');
+
+        const inputArgs: string[] = [];
+        const filterParts: string[] = [];
+        let nextIdx = 0;
+
+        if (stockVideoPath && fs.existsSync(stockVideoPath)) {
+          const stockMeta = await this.stockVideoService.ztteam_probeVideoMeta(stockVideoPath);
+          const stockHasRoom = stockMeta.duration > duration + 1.5;
+          const stockStartSec = stockHasRoom
+            ? Math.floor(Math.random() * Math.max(0, stockMeta.duration - duration - 1.2) * 100) / 100
+            : 0;
+          const stockLoopArg = stockHasRoom ? '' : '-stream_loop -1 ';
+          const hflip = Math.random() < 0.5 ? ',hflip' : '';
+
+          inputArgs.push(`${stockLoopArg}-ss ${stockStartSec} -t ${duration + 1} -i "${stockVideoPath}"`);
+          const stockIdx = nextIdx++;
+          filterParts.push(
+            `[${stockIdx}:v]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,fps=30${hflip},eq=contrast=1.04:saturation=1.12:brightness=0.01,setsar=1[bg]`,
+          );
+        } else {
+          this.logger.warn('[Stock Story Reel] Không có video stock local, sử dụng nền tối dự phòng.');
+          filterParts.push(`color=c=0x071626:s=1080x1920:r=30:d=${duration}[bg]`);
+        }
+
+        inputArgs.push(`-i "${sourceImagePath}"`);
+        const photoIdx = nextIdx++;
+
+        inputArgs.push(`-loop 1 -framerate 30 -t ${duration} -i "${stage0PngPath}"`);
+        const stage0Idx = nextIdx++;
+
+        let stage1Idx = -1;
+        let stage2Idx = -1;
+        if (hasStage1) {
+          inputArgs.push(`-loop 1 -framerate 30 -t ${duration} -i "${stage1PngPath}"`);
+          stage1Idx = nextIdx++;
+        }
+        if (hasStage2) {
+          inputArgs.push(`-loop 1 -framerate 30 -t ${duration} -i "${stage2PngPath}"`);
+          stage2Idx = nextIdx++;
+        }
+
+        inputArgs.push(`${loopArg}-ss ${startSec} -t ${duration + 1} -i "${audioPath}"`);
+        const audioIdx = nextIdx;
+
+        filterParts.push(
+          `[${photoIdx}:v]eq=contrast=1.06:saturation=1.10:brightness=0.01,unsharp=5:5:0.4:5:5:0.0,scale=1840:1120:force_original_aspect_ratio=increase,crop=1840:1120,${kenBurnsFilter}[photo]`,
+        );
+        filterParts.push(`[bg][photo]overlay=80:120:shortest=1[with_photo]`);
+        filterParts.push(`[with_photo][${stage0Idx}:v]overlay=0:0[s0]`);
+
+        let lastVideoLabel = 's0';
+        if (hasStage1 && stage1Idx >= 0) {
+          filterParts.push(`[${stage1Idx}:v]format=rgba,fade=t=in:st=${stage1At}:d=0.45:alpha=1[p1]`);
+          filterParts.push(`[${lastVideoLabel}][p1]overlay=0:0:enable='gte(t,${stage1At})'[s1]`);
+          lastVideoLabel = 's1';
+        }
+        if (hasStage2 && stage2Idx >= 0) {
+          filterParts.push(`[${stage2Idx}:v]format=rgba,fade=t=in:st=${stage2At}:d=0.45:alpha=1[p2]`);
+          filterParts.push(`[${lastVideoLabel}][p2]overlay=0:0:enable='gte(t,${stage2At})'[s2]`);
+          lastVideoLabel = 's2';
+        }
+
+        /** Thanh tiến trình mảnh 920x5 kẹp chặt trong chiều rộng thẻ (x=80..1000, y=677), không tràn ra video stock */
+        filterParts.push(`color=c=black@0.0:s=920x5:r=30:d=${duration},format=rgba[bar_track]`);
+        filterParts.push(`color=c=${barColorHex}:s=920x5:r=30:d=${duration}[bar_fill]`);
+        filterParts.push(`[bar_track][bar_fill]overlay=x='-920+920*t/${duration}':y=0:shortest=1[bar_clipped]`);
+        filterParts.push(`[${lastVideoLabel}][bar_clipped]overlay=x=80:y=677:shortest=1[vout]`);
+
+        filterParts.push(
+          `[${audioIdx}:a]atrim=duration=${duration},asetpts=PTS-STARTPTS,afade=t=in:st=0:d=0.45,afade=t=out:st=${(duration - 1.5).toFixed(2)}:d=1.5,volume=0.88[aout]`,
+        );
+
+        const ffmpegCmd = `ffmpeg -y -filter_complex_threads 2 ${inputArgs.join(' ')} -filter_complex "${filterParts.join(';')}" -map "[vout]" -map "[aout]" -c:v libx264 -threads 2 -profile:v high -level 4.1 -crf 19 -preset faster -pix_fmt yuv420p -r 30 -maxrate 10M -bufsize 20M -movflags +faststart -c:a aac -b:a 192k -t ${duration} "${outputVideoPath}"`;
+
+        await new Promise<void>((resolve, reject) => {
+          exec(ffmpegCmd, { maxBuffer: 1024 * 1024 * 30, timeout: 240000 }, (error, stdout, stderr) => {
+            if (error) {
+              const cleanStderr = (stderr || error.message || '').trim();
+              const lines = cleanStderr
+                .split('\n')
+                .map((l) => l.trim())
+                .filter(
+                  (l) =>
+                    l.length > 0 &&
+                    !l.startsWith('ffmpeg version') &&
+                    !l.startsWith('built with') &&
+                    !l.startsWith('configuration:'),
+                );
+              const actualError = lines.slice(-3).join(' | ') || error.message;
+              this.logger.error(`FFmpeg stock story render error: ${error.message}\n${cleanStderr}`);
+              reject(new Error(actualError));
+            } else {
+              this.logger.log(
+                `FFmpeg stock story completed (${duration}s, theme=${cardTheme.id}, banner=${bannerStyle}): ${outputFilename}`,
+              );
+              resolve();
+            }
+          });
+        });
+
+        const videoUrl = `/storage/videos/${outputFilename}`;
+
+        const updated = await this.prisma.ztteam_images.update({
+          where: { id: imageId },
+          data: {
+            video_url: videoUrl,
+            video_status: 'COMPLETED',
+            video_engine: 'stock_story',
+            video_created_at: new Date(),
+            error_log: null,
+          },
+        });
+
+        this.eventEmitter.emit('image.updated', updated);
+
+        try {
+          if (fs.existsSync(stage0PngPath)) fs.unlinkSync(stage0PngPath);
+          if (fs.existsSync(stage1PngPath)) fs.unlinkSync(stage1PngPath);
+          if (fs.existsSync(stage2PngPath)) fs.unlinkSync(stage2PngPath);
+        } catch {
+          // ignore
+        }
+
+        return { success: true, videoUrl };
       }
 
       /** =========================================================================

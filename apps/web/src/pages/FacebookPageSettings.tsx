@@ -40,6 +40,15 @@ export default function FacebookPageSettings() {
   /** Publishing & Schedule Config State */
   const [postFormat, setPostFormat] = useState('image');
   const [videoEngine, setVideoEngine] = useState('hook_image');
+  const [stockCardTheme, setStockCardTheme] = useState('auto');
+  const [stockBannerStyle, setStockBannerStyle] = useState('auto');
+  const [smartTopicMode, setSmartTopicMode] = useState(true);
+  const [viralViewThreshold, setViralViewThreshold] = useState(1000);
+  const [viralTopicLabel, setViralTopicLabel] = useState<string | null>(null);
+  const [viralDetectedAt, setViralDetectedAt] = useState<string | null>(null);
+  const [stockVideoList, setStockVideoList] = useState<any[]>([]);
+  const [isSyncingStockVideos, setIsSyncingStockVideos] = useState(false);
+  const [isUploadingStockVideo, setIsUploadingStockVideo] = useState(false);
   const [defaultBgm, setDefaultBgm] = useState<string>('');
   const [bgmList, setBgmList] = useState<any[]>([]);
   const [currentPlayingBgm, setCurrentPlayingBgm] = useState<string | null>(null);
@@ -124,6 +133,7 @@ export default function FacebookPageSettings() {
       ztteam_fetchPagesFromDB();
     }
     ztteam_loadBgmList();
+    ztteam_loadStockVideos();
   }, [id]);
 
   /** Tải danh sách file nhạc BGM */
@@ -135,6 +145,57 @@ export default function FacebookPageSettings() {
       }
     } catch (e) {
       /** Bỏ qua nếu lỗi */
+    }
+  };
+
+  /** Tải danh sách Video Stock nền trong kho tự động */
+  const ztteam_loadStockVideos = async () => {
+    try {
+      const res = await api.get('media/stock-videos');
+      if (res.data?.success && Array.isArray(res.data?.data)) {
+        setStockVideoList(res.data.data);
+      }
+    } catch (e) {
+      /** Bỏ qua nếu lỗi */
+    }
+  };
+
+  /** Tự động tải thêm Video Stock thiên nhiên miễn phí */
+  const ztteam_autoSyncStockVideos = async () => {
+    try {
+      setIsSyncingStockVideos(true);
+      const res = await api.post('media/stock-videos/auto-sync', { count: 6 });
+      if (res.data?.success) {
+        ztteam_showToast(res.data.message || 'Đã đồng bộ kho Video Stock nền thành công!', 'success');
+        await ztteam_loadStockVideos();
+      }
+    } catch (err: any) {
+      ztteam_showToast(err.response?.data?.message || 'Lỗi tự động tải Video Stock', 'error');
+    } finally {
+      setIsSyncingStockVideos(false);
+    }
+  };
+
+  /** Tải lên thủ công 1 Video Stock nền bổ sung */
+  const ztteam_uploadQuickStockVideo = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      setIsUploadingStockVideo(true);
+      const formData = new FormData();
+      formData.append('file', file);
+      const res = await api.post('media/stock-videos/upload', formData, {
+        headers: { 'Content-Type': 'multipart/form-data' },
+      });
+      if (res.data?.success) {
+        ztteam_showToast('Tải lên Video Stock nền thành công!', 'success');
+        await ztteam_loadStockVideos();
+      }
+    } catch (err: any) {
+      ztteam_showToast(err.response?.data?.message || 'Lỗi tải lên Video Stock', 'error');
+    } finally {
+      setIsUploadingStockVideo(false);
+      e.target.value = '';
     }
   };
 
@@ -254,6 +315,12 @@ export default function FacebookPageSettings() {
       setPageDescription(data.description || '');
       setPostFormat(data.post_format || 'image');
       setVideoEngine(data.video_engine || 'hook_image');
+      setStockCardTheme(data.stock_card_theme || 'auto');
+      setStockBannerStyle(data.stock_banner_style || 'auto');
+      setSmartTopicMode(data.smart_topic_mode !== undefined ? Boolean(data.smart_topic_mode) : true);
+      setViralViewThreshold(Number(data.viral_view_threshold) || 1000);
+      setViralTopicLabel(data.viral_topic_label || null);
+      setViralDetectedAt(data.viral_detected_at || null);
       setDefaultBgm(data.default_bgm || '');
       setAutoPublishEnabled(data.auto_publish_enabled !== undefined ? data.auto_publish_enabled : true);
       setLinkMode(data.link_mode || 'view_threshold');
@@ -369,6 +436,10 @@ export default function FacebookPageSettings() {
         description: pageDescription,
         post_format: postFormat,
         video_engine: videoEngine,
+        stock_card_theme: stockCardTheme,
+        stock_banner_style: stockBannerStyle,
+        smart_topic_mode: smartTopicMode,
+        viral_view_threshold: Math.max(200, Number(viralViewThreshold) || 1000),
         default_bgm: defaultBgm || null,
         auto_publish_enabled: autoPublishEnabled,
         add_link_to_caption: false,
@@ -939,12 +1010,15 @@ export default function FacebookPageSettings() {
                       onChange={setVideoEngine}
                       options={[
                         { value: 'hook_image', label: 'Tạo từ Ảnh Hook & Âm Nhạc (Sắc nét 1080x1920 10s - Mặc định)' },
+                        { value: 'stock_story', label: 'Video Stock Nền + Story Card Gọn (Tự động tải Stock & 8 Mẫu Banner)' },
                         { value: 'text_story', label: 'Text Story Reel (Kính Mờ Frosted Glass 9:16, Censor Tên Page, Đọc Kịch Tính 10s)' },
                         { value: 'muse', label: 'Tạo bằng Motion AI (Muse Motion Reel)' }
                       ]}
                     />
                     <p className="text-[11px] text-fb-text-muted mt-1.5 leading-relaxed">
-                      {videoEngine === 'hook_image' 
+                      {videoEngine === 'stock_story'
+                        ? 'Video Stock thiên nhiên chuyển động tràn màn hình (tải tự động), kết hợp Story Card 920×1560 gọn gàng lộ nhiều khung nền 4 cạnh, ảnh lịch sử Ken Burns và 8 mẫu Banner Headline gọn sắc nét.'
+                        : videoEngine === 'hook_image'
                         ? 'Tự động sử dụng ảnh 2K kết hợp kịch bản Hook 3 đoạn kịch tính do AI tạo bám sát bài viết gốc, font Montserrat và hòa âm nhạc nền 10s cực nét.'
                         : videoEngine === 'text_story'
                         ? 'Định dạng Text Story lan truyền: Card kính mờ Frosted Glass 9:16 cao 1575px, che mờ tên Fanpage, font Barlow Condensed sắc nét, highlight từ khóa vàng kịch tính và zoom Ken Burns 10s.'
@@ -952,6 +1026,96 @@ export default function FacebookPageSettings() {
                       }
                     </p>
                   </div>
+
+                  {/** Tùy chọn chi tiết cho chế độ Video Stock Nền + Story Card */}
+                  {videoEngine === 'stock_story' && (
+                    <div className="pt-3 border-t border-fb-surface-hover/50 space-y-3 animate-in fade-in duration-200">
+                      <div>
+                        <label className="block text-xs font-bold text-fb-text uppercase tracking-wide mb-1.5 flex items-center gap-1.5">
+                          <span className="material-symbols-outlined text-[16px] text-amber-400">palette</span>
+                          Phong Cách Thẻ Story Card
+                        </label>
+                        <CustomDropdown
+                          value={stockCardTheme}
+                          onChange={setStockCardTheme}
+                          options={[
+                            { value: 'auto', label: 'Tự động luân phiên (6 bộ màu Editorial chuẩn)' },
+                            { value: 'dark_navy_gold', label: 'Dark Navy & Gold (Xanh đậm + Chữ vàng kinh điển)' },
+                            { value: 'vintage_parchment_crimson', label: 'Vintage Parchment & Crimson (Giấy báo cổ + Đỏ sẫm)' },
+                            { value: 'deep_forest_amber', label: 'Deep Forest & Amber (Xanh rêu quân sự + Vàng hổ phách)' },
+                            { value: 'obsidian_gold', label: 'Obsidian Slate & Gold (Than đen + Vàng kim)' },
+                            { value: 'warm_ivory_navy', label: 'Warm Ivory & Royal Blue (Trang sách sáng + Xanh lam)' },
+                            { value: 'espresso_champagne', label: 'Smoked Espresso & Champagne (Nâu cổ điển + Vàng sâm panh)' }
+                          ]}
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block text-xs font-bold text-fb-text uppercase tracking-wide mb-1.5 flex items-center gap-1.5">
+                          <span className="material-symbols-outlined text-[16px] text-amber-400">subtitles</span>
+                          Mẫu Banner Headline Gọn Trên Ảnh (8 Mẫu)
+                        </label>
+                        <CustomDropdown
+                          value={stockBannerStyle}
+                          onChange={setStockBannerStyle}
+                          options={[
+                            { value: 'auto', label: 'Tự động luân phiên thông minh (20% sạch ảnh + 80% 8 mẫu Banner)' },
+                            { value: 'none', label: 'Không gắn Banner (Ảnh lịch sử sạch 100%)' },
+                            { value: 'classic_breaking', label: '1. Classic Breaking (Kicker vàng + Thanh đỏ gọn)' },
+                            { value: 'gold_tape', label: '2. Gold Archive Tape (Dải vàng + Vạch đỏ)' },
+                            { value: 'navy_ribbon', label: '3. Navy Ribbon (Dải xanh hải quân + Viền vàng)' },
+                            { value: 'vintage_stamp', label: '4. Vintage Newspaper (Tem báo cổ giấy kem)' },
+                            { value: 'emerald_intel', label: '5. Declassified Intel (Hồ sơ mật xanh rêu)' },
+                            { value: 'cinema_lower_third', label: '6. Cinema Lower-Third (Kính tối + Trụ đỏ)' },
+                            { value: 'bronze_chronicle', label: '7. Bronze Chronicle (Dải đồng cổ viền vàng)' },
+                            { value: 'clean_minimal', label: '8. Clean Editorial Scrim (Tối giản lộ tối đa ảnh)' }
+                          ]}
+                        />
+                      </div>
+
+                      {/** Kho Video Stock nền tải tự động */}
+                      <div className="bg-black/20 p-3 rounded-xl border border-white/5 space-y-2.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-1.5">
+                            <span className="material-symbols-outlined text-[16px] text-emerald-400">cloud_download</span>
+                            <span className="text-xs font-bold text-fb-text">Kho Video Stock Nền Tự Động</span>
+                          </div>
+                          <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">
+                            {stockVideoList.length} clip sẵn sàng
+                          </span>
+                        </div>
+                        <p className="text-[11px] text-fb-text-muted leading-relaxed">
+                          Hệ thống tự động tải video thiên nhiên miễn phí về máy chủ khi khởi động và định kỳ hằng ngày (không cần API key).
+                        </p>
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <button
+                            type="button"
+                            onClick={ztteam_autoSyncStockVideos}
+                            disabled={isSyncingStockVideos}
+                            className="px-3 py-1.5 bg-fb-blue hover:bg-fb-blue/90 text-white rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
+                          >
+                            <span className={`material-symbols-outlined text-[15px] ${isSyncingStockVideos ? 'animate-spin' : ''}`}>
+                              {isSyncingStockVideos ? 'sync' : 'download'}
+                            </span>
+                            <span>{isSyncingStockVideos ? 'Đang tải tự động...' : 'Tải tự động thêm Stock'}</span>
+                          </button>
+                          <label className="px-3 py-1.5 bg-fb-surface-hover hover:bg-fb-surface-hover/80 text-fb-text border border-white/10 rounded-xl text-xs font-bold cursor-pointer flex items-center gap-1.5 transition-colors">
+                            <span className="material-symbols-outlined text-[15px] text-cyan-400">
+                              {isUploadingStockVideo ? 'sync' : 'upload_file'}
+                            </span>
+                            <span>{isUploadingStockVideo ? 'Đang tải lên...' : '+ Tải video riêng'}</span>
+                            <input
+                              type="file"
+                              accept="video/mp4,video/quicktime,video/webm"
+                              className="hidden"
+                              onChange={ztteam_uploadQuickStockVideo}
+                              disabled={isUploadingStockVideo}
+                            />
+                          </label>
+                        </div>
+                      </div>
+                    </div>
+                  )}
 
                   {/** Nhạc nền Reel (BGM) */}
                   <div className="pt-2 border-t border-fb-surface-hover/50">
@@ -1009,11 +1173,78 @@ export default function FacebookPageSettings() {
                       )}
                     </div>
                     <p className="text-[11px] text-fb-text-muted mt-1.5">
-                      Bản nhạc được chọn sẽ tự động phối âm vào Video Hook 10s với hiệu ứng fade-in mở đầu và fade-out kết thúc chuẩn điện ảnh.
+                      Bản nhạc được chọn sẽ tự động phối âm vào Video Reel với hiệu ứng fade-in mở đầu và fade-out kết thúc chuẩn điện ảnh.
                     </p>
                   </div>
                 </div>
               )}
+
+              {/** Chế Độ Đăng Bài Thông Minh (Bám Sóng Đề Xuất History) */}
+              <div className="pt-1">
+                <div className="bg-fb-surface-hover/30 p-4 rounded-2xl border border-emerald-500/25 space-y-3">
+                  <div className="flex items-center justify-between gap-2 pb-2 border-b border-white/5">
+                    <div className="flex items-center gap-2">
+                      <span className="material-symbols-outlined text-emerald-400 text-xl">auto_graph</span>
+                      <div>
+                        <span className="text-xs font-bold text-fb-text uppercase tracking-wider block">Đăng Bài Thông Minh (Bám Sóng Đề Xuất)</span>
+                        <span className="text-[10px] text-fb-text-muted">Tự động ưu tiên các bài History tương đồng khi Page có bài cắn đề xuất</span>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setSmartTopicMode(!smartTopicMode)}
+                      className={`relative inline-flex h-5 w-10 items-center rounded-full transition-colors shrink-0 ${
+                        smartTopicMode ? 'bg-emerald-500' : 'bg-black/30 shadow-inner border border-white/5'
+                      }`}
+                    >
+                      <span className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white transition-transform ${smartTopicMode ? 'translate-x-5' : 'translate-x-1'}`} />
+                    </button>
+                  </div>
+
+                  {smartTopicMode && (
+                    <div className="space-y-3 animate-in fade-in duration-200">
+                      <div className="flex items-center justify-between gap-3">
+                        <label className="text-xs font-bold text-fb-text-muted">
+                          Ngưỡng lượt xem kích hoạt bám sóng
+                        </label>
+                        <div className="flex items-center gap-1.5">
+                          <input
+                            type="number"
+                            min={200}
+                            step={100}
+                            value={viralViewThreshold}
+                            onChange={(e) => setViralViewThreshold(Math.max(200, Number(e.target.value) || 1000))}
+                            className="w-24 bg-slate-900/80 border border-slate-700/80 rounded-xl px-2.5 py-1.5 text-xs font-bold text-white text-right focus:outline-none focus:border-emerald-500"
+                          />
+                          <span className="text-[11px] text-fb-text-muted font-semibold">views</span>
+                        </div>
+                      </div>
+
+                      {viralTopicLabel ? (
+                        <div className="flex items-center justify-between gap-2 bg-emerald-500/10 border border-emerald-500/30 rounded-xl px-3 py-2">
+                          <div className="flex items-center gap-2 min-w-0">
+                            <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse shrink-0"></span>
+                            <div className="min-w-0">
+                              <div className="text-[10px] font-bold uppercase text-emerald-400">Đang bám sóng đề xuất</div>
+                              <div className="text-xs font-bold text-white truncate">{viralTopicLabel}</div>
+                            </div>
+                          </div>
+                          {viralDetectedAt && (
+                            <span className="text-[10px] text-emerald-300/80 shrink-0">
+                              {ztteam_formatDate(viralDetectedAt)}
+                            </span>
+                          )}
+                        </div>
+                      ) : (
+                        <div className="flex items-start gap-2 bg-black/20 p-2.5 rounded-xl border border-white/5 text-[11px] text-fb-text-muted">
+                          <span className="material-symbols-outlined text-emerald-400 text-base mt-0.5 shrink-0">radar</span>
+                          <span>Đang theo dõi lượt xem 72h gần nhất. Khi có bài đạt ngưỡng đề xuất, hệ thống sẽ tự động điều phối & ưu tiên đăng các bài History cùng chủ đề cho Fanpage này.</span>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              </div>
 
               {/** Cơ chế Điều Hướng Link & Gắn Link Theo Lượt Xem (View Threshold) */}
               <div className="pt-2">
