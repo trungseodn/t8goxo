@@ -2482,9 +2482,8 @@ export class ZTTeamFacebookService {
       trackingLink = `${trackingLink}${trackingLink.includes('?') ? '&' : '?'}utm_source=facebook&utm_medium=${utmMedium}&utm_campaign=${utmCampaign}`;
     }
 
-    const prefixes = ['👉 See details here:', '🔗 Original article link:', '👇 Full article link:'];
-    const prefixIndex = Math.floor(Math.random() * prefixes.length);
-    const message = `${prefixes[prefixIndex]}\n${trackingLink}`;
+    const { ztteam_getNewsComment } = require('../common/ztteam_news_comment.util');
+    const message = ztteam_getNewsComment(trackingLink);
 
     try {
       const response = await firstValueFrom(
@@ -3525,11 +3524,10 @@ export class ZTTeamFacebookService {
     if (placement === 'caption' || placement === 'both') {
       try {
         const prefixes = [
-          '👉 Discover more here:',
-          '🔥 Read the full story:',
-          '📌 Check out the details:',
-          '👇 Full article link:',
-          '🔗 Learn more at:'
+          'Full story:',
+          'Read more:',
+          'Details:',
+          'Full article:',
         ];
         const prefix = prefixes[Math.floor(Math.random() * prefixes.length)];
         const cleanOldCaption = ztteam_stripCaptionLinks(currentCaption || '');

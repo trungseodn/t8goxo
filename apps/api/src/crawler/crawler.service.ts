@@ -445,7 +445,7 @@ export class ZTTeamCrawlerService {
           wpResult.url
         );
         fanpageCaption = coldCase.fullCaption;
-        firstCommentText = coldCase.commentText;
+        firstCommentText = ztteam_getNewsComment(wpResult.url);
       } catch (aiErr: any) {
         this.logger.warn(`AI Cold Case generation error, using fallback: ${aiErr.message}`);
         const captionCTA = ZTTEAM_NEWS_CAPTION_CTA;
@@ -574,7 +574,7 @@ export class ZTTeamCrawlerService {
           wpResult.url
         );
         fanpageCaption = coldCase.fullCaption;
-        firstCommentText = coldCase.commentText;
+        firstCommentText = ztteam_getNewsComment(wpResult.url);
       } catch (aiErr: any) {
         this.logger.warn(`AI Cold Case generation error for manual queue, using fallback: ${aiErr.message}`);
         const captionCTA = ZTTEAM_NEWS_CAPTION_CTA;

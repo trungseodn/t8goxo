@@ -358,13 +358,7 @@ export class ZTTeamRenderController {
       }
       
       if (r.wp_post_url && r.page?.add_link_to_comment) {
-        const commentPrefixes = [
-          '👉 Discover more here:',
-          '🔥 Read the full story:',
-          '📌 Check out the details:',
-          '👇 Full article link:',
-          '🔗 Learn more at:'
-        ];
+        const commentPrefixes = ['Full story:', 'Read more:', 'Details:', 'Full article:'];
         const prefixIndex = r.id.charCodeAt(r.id.length - 2) % commentPrefixes.length;
         finalComment = `${commentPrefixes[prefixIndex]} ${trackingLink}`;
       }

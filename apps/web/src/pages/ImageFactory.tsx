@@ -238,18 +238,13 @@ export default function ImageFactory() {
                 captionText = `${prefixes[prefixIndex]} ${trackingLink}\n\n${captionText}`;
               }
 
-              let commentText = image.ai_first_comment || '';
-              if (image.wp_post_url && image.page?.add_link_to_comment) {
-                const prefixes = [
-                  'Discover more here:',
-                  'Read the full story:',
-                  'Check out the details:',
-                  'Full article link:',
-                  'Learn more at:'
-                ];
+              let commentText = '';
+              if (image.wp_post_url) {
+                const prefixes = ['Full story:', 'Read more:', 'Details:', 'Full article:'];
                 const prefixIndex = image.id.charCodeAt(image.id.length - 2) % prefixes.length;
-                const ctaText = `${prefixes[prefixIndex]} ${trackingLink}`;
-                commentText = commentText ? `${commentText}\n\n${ctaText}` : ctaText;
+                commentText = `${prefixes[prefixIndex]} ${trackingLink}`;
+              } else if (image.ai_first_comment && image.ai_first_comment.length <= 160) {
+                commentText = image.ai_first_comment;
               }
 
               return (

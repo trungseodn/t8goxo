@@ -774,16 +774,14 @@ OUTPUT STRUCTURE
    ("…but learning that would take forty years." / "…and finally revealed what he had kept hidden…").
    Final line: "See more in the comments section below 👇"
 
-6. COMMENT TEXT (for the first comment): 120–180 words continuing the story
-   and revealing the resolution, with the same tone. End with a respectful
-   line honoring the victim.
+6. COMMENT TEXT (for the first comment): Short 2–4 word link CTA only (e.g. "Full story:" or "Read more:"). Do NOT write a paragraph.
 
-7. HASHTAGS: Exactly 5 relevant hashtags (e.g. #ColdCase #TrueCrime #JusticeServed #Unsolved #DNAEvidence).
+7. HASHTAGS: Exactly 5 relevant hashtags (e.g. #History #UntoldHistory #HistoricalFacts #Archive #TrueStory).
 
 STRICT RULES
 - Do NOT invent details, dialogue, suspects, motives, or emotions. If a fact is missing, leave it out.
 - No graphic descriptions of violence or injuries. Imply, don't describe.
-- Treat the victim with dignity. Never blame or sensationalize.
+- Treat subjects with dignity. Never blame or sensationalize.
 - Never name an unconvicted person as guilty. Use "suspect," "person of interest," or "told detectives."
 - If the facts are insufficient for a section, tell me what's missing instead of guessing.
 
@@ -793,9 +791,9 @@ YOU MUST RETURN STRICTLY A SINGLE VALID JSON OBJECT WITH THIS EXACT STRUCTURE (N
   "hookHeadline": "Headline paradox text here",
   "yellowBanner": "Yellow banner single line here",
   "body": "Sentence 1. [[Key line sentence 2.]] Sentence 3...",
-  "ending": "Cliffhanger sentence.\\n\\nSee more in the comments section below 👇",
-  "commentText": "Resolution comment text (120-180 words)...",
-  "hashtags": ["#ColdCase", "#TrueCrime", "#JusticeServed", "#Unsolved", "#DNAEvidence"]
+  "ending": "Cliffhanger sentence.\\n\\nFull story in the comments 👇",
+  "commentText": "Full story:",
+  "hashtags": ["#History", "#UntoldHistory", "#TrueStory", "#HistoricalArchive", "#OnThisDay"]
 }`;
 
     const promptToUse = customPrompt
@@ -864,12 +862,10 @@ YOU MUST RETURN STRICTLY A SINGLE VALID JSON OBJECT WITH THIS EXACT STRUCTURE (N
       ending += '\n\nSee more in the comments section below 👇';
     }
 
-    let commentText = (jsonResult.commentText || '').trim();
-    if (postUrl && !commentText.includes(postUrl)) {
-      commentText += `\n\n👉 Full Case Details: ${postUrl}`;
-    }
+    const { ztteam_getNewsComment } = require('../common/ztteam_news_comment.util');
+    const commentText = ztteam_getNewsComment(postUrl, jsonResult.commentText);
 
-    const defaultTags = ['#ColdCase', '#TrueCrime', '#JusticeServed', '#Unsolved', '#Investigation'];
+    const defaultTags = ['#History', '#UntoldHistory', '#TrueStory', '#HistoricalArchive', '#OnThisDay'];
     const hashtags = Array.isArray(jsonResult.hashtags) && jsonResult.hashtags.length > 0
       ? jsonResult.hashtags.map((t: string) => t.startsWith('#') ? t : `#${t}`).slice(0, 5)
       : defaultTags;
@@ -941,15 +937,10 @@ YOU MUST RETURN STRICTLY A SINGLE VALID JSON OBJECT WITH THIS EXACT STRUCTURE (N
       return s.trim();
     }).join(' ');
 
-    const ending = 'The truth remained hidden for decades, waiting for modern technology to bring justice.\n\nSee more in the comments section below 👇';
+    const ending = 'The truth remained hidden for decades.\n\nFull story in the comments 👇';
 
-    let commentText = sentences.slice(8, 14).join(' ');
-    if (!commentText || commentText.length < 50) {
-      commentText = `Investigators continued reviewing historical evidence, interviewing acquaintances, and testing recovered forensic materials. Today, modern forensic science continues to bring long-overdue answers to families who never gave up hope.`;
-    }
-    if (postUrl) {
-      commentText += `\n\n👉 Full Case Details: ${postUrl}`;
-    }
+    const { ztteam_getNewsComment } = require('../common/ztteam_news_comment.util');
+    const commentText = ztteam_getNewsComment(postUrl);
 
     const hashtags = ['#ColdCase', '#TrueCrime', '#JusticeServed', '#Unsolved', '#Investigation'];
     const body = bodyFormatted || cleanContent.substring(0, 600);

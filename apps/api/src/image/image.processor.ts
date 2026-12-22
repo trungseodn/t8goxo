@@ -337,7 +337,7 @@ export class ZTTeamImageProcessor implements OnModuleInit {
           finalCaption = coldCase.fullCaption;
         }
         if (!isCurrentCommentValid) {
-          finalComment = coldCase.commentText;
+          finalComment = ztteam_getNewsComment(postUrl);
         }
       } catch (aiErr: any) {
         this.logger.warn(`AI Cold Case generation error in image.processor, using fallback: ${aiErr.message}`);

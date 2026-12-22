@@ -94,9 +94,17 @@ export default function ZTTeamAIPostCard({
     }
   };
 
+  const ztteam_getShortComment = () => {
+    const raw = (firstCommentText || item.ai_first_comment || '').trim();
+    if (raw && !raw.includes('\n') && raw.length <= 160) {
+      return raw;
+    }
+    return item.wp_post_url ? `Full story: ${item.wp_post_url}` : raw;
+  };
+
   const ztteam_handleCopyComment = (e: React.MouseEvent) => {
     e.stopPropagation();
-    const commentText = firstCommentText || item.ai_first_comment || (item.wp_post_url ? `Full story: ${item.wp_post_url}` : '');
+    const commentText = ztteam_getShortComment();
     if (navigator.clipboard && commentText) {
       navigator.clipboard.writeText(commentText);
       ztteam_showToast('Đã sao chép Link bình luận vào bộ nhớ tạm!', 'success');
@@ -198,7 +206,7 @@ export default function ZTTeamAIPostCard({
   };
 
   const storyContent = captionText || item.ai_caption || item.final_caption || item.wp_post_title || 'Nội dung trích đoạn bài viết...';
-  const commentContent = firstCommentText || item.ai_first_comment || (item.wp_post_url ? `Full story: ${item.wp_post_url}` : 'Chưa có link bài viết');
+  const commentContent = ztteam_getShortComment() || 'Chưa có link bài viết';
   const displayTime = item.updated_at || item.created_at;
 
   return (

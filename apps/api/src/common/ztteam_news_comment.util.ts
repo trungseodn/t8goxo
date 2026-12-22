@@ -6,25 +6,38 @@
 export const ZTTEAM_NEWS_COMMENT_PREFIXES = [
   'Full story:',
   'Read more:',
-  'Full report:',
   'Details:',
-  'Read the full story:',
-  'Read more here:'
+  'Full article:',
 ];
 
 export const ZTTEAM_NEWS_CAPTION_CTA = '...Full story in the comments';
 
 /**
- * Tao binh luan chuan tin tuc tu link bai viet WordPress
+ * Tạo bình luận gắn link ngắn gọn chuẩn tin tức (1 dòng ngắn + link).
+ * Tự động bỏ qua các đoạn comment dài dòng cũ (ai_first_comment nhiều câu).
  */
 export function ztteam_getNewsComment(wpPostUrl?: string | null, customComment?: string | null): string {
-  if (customComment && customComment.trim() && !customComment.includes('yourwebsite.com') && !customComment.includes('👇👇👇')) {
-    return customComment.trim();
+  const cleanUrl = (wpPostUrl || '').trim();
+  const cleanCustom = (customComment || '').trim();
+
+  if (
+    cleanCustom &&
+    !cleanCustom.includes('yourwebsite.com') &&
+    !cleanCustom.includes('👇👇👇') &&
+    !cleanCustom.includes('\n') &&
+    cleanCustom.length <= 160 &&
+    (!cleanUrl || cleanCustom.includes(cleanUrl))
+  ) {
+    const textWithoutUrl = cleanUrl ? cleanCustom.replace(cleanUrl, '').trim() : cleanCustom;
+    if (textWithoutUrl.length <= 40) {
+      return cleanCustom;
+    }
   }
-  if (!wpPostUrl || !wpPostUrl.trim()) {
+
+  if (!cleanUrl) {
     return '';
   }
-  const cleanUrl = wpPostUrl.trim();
+
   const prefix = ZTTEAM_NEWS_COMMENT_PREFIXES[Math.floor(Math.random() * ZTTEAM_NEWS_COMMENT_PREFIXES.length)];
   return `${prefix} ${cleanUrl}`;
 }

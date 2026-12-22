@@ -777,9 +777,9 @@ export class ZTTeamPublisherCron {
 
       let hookCommentId: string | null = null;
       let linkInjected = false;
-      if (shouldAttachLinkNow && fbPostId && (image.wp_post_url || image.ai_first_comment)) {
+      if (shouldAttachLinkNow && fbPostId && (trackingLink || image.wp_post_url)) {
         try {
-          const newsComment = ztteam_getNewsComment(image.wp_post_url, image.ai_first_comment);
+          const newsComment = ztteam_getNewsComment(trackingLink || image.wp_post_url);
           if (newsComment) {
             const commentRes = await this.facebookService.ztteam_publishComment(
               page.fb_page_id,
