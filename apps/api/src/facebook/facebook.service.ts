@@ -2231,21 +2231,77 @@ export class ZTTeamFacebookService {
       }
 
       let isAccValid = true;
+      let isAccTransientError = false;
       let accErrorMsg = '';
+
+      /** Phân biệt lỗi Token thật (OAuth 190/102/2500/app deleted/session expired) với lỗi mạng/timeout/rate-limit tạm thời */
+      const ztteam_isDefinitiveTokenError = (err: any): boolean => {
+        const fbErr = err?.response?.data?.error;
+        if (!fbErr) return false; // Lỗi mạng, timeout, socket reset, 5xx không phải lỗi token
+        const code = Number(fbErr.code);
+        const msg = String(fbErr.message || '').toLowerCase();
+        // Lỗi tạm thời / rate limit / server Facebook
+        if ([1, 2, 4, 17, 32, 341, 613].includes(code)) return false;
+        if (fbErr.is_transient === true) return false;
+        // Lỗi xác thực token thật
+        if ([190, 102, 2500, 463, 467].includes(code)) return true;
+        if (
+          msg.includes('error validating access token') ||
+          msg.includes('error validating application') ||
+          msg.includes('application has been deleted') ||
+          msg.includes('session has expired') ||
+          msg.includes('invalid oauth access token') ||
+          msg.includes('access token has expired') ||
+          msg.includes('has been invalidated') ||
+          msg.includes('the user has not authorized application')
+        ) {
+          return true;
+        }
+        return false;
+      };
+
+      const ztteam_graphGetWithRetry = async (url: string, params: Record<string, any>) => {
+        try {
+          return await firstValueFrom(this.httpService.get(url, { params, timeout: 15000 }));
+        } catch (firstErr: any) {
+          if (ztteam_isDefinitiveTokenError(firstErr)) throw firstErr;
+          // Lỗi tạm thời -> thử lại 1 lần sau 1.5s
+          await new Promise((r) => setTimeout(r, 1500));
+          return await firstValueFrom(this.httpService.get(url, { params, timeout: 15000 }));
+        }
+      };
 
       /** 1. Check FB User Token via Graph API */
       try {
-        await firstValueFrom(
-          this.httpService.get(`https://graph.facebook.com/${this.API_VERSION}/me`, {
-            params: { access_token: acc.user_token_encrypted }
-          })
-        );
+        await ztteam_graphGetWithRetry(`https://graph.facebook.com/${this.API_VERSION}/me`, {
+          fields: 'id,name',
+          access_token: acc.user_token_encrypted,
+        });
       } catch (err: any) {
-        isAccValid = false;
-        accErrorMsg = err.response?.data?.error?.message || err.message || 'Token hết hạn hoặc Nick bị checkpoint/đổi MK';
+        accErrorMsg = err?.response?.data?.error?.message || err?.message || 'Lỗi kết nối Graph API';
+        if (ztteam_isDefinitiveTokenError(err)) {
+          isAccValid = false;
+        } else {
+          isAccTransientError = true;
+          this.logger.warn(
+            `[TokenHealth] Bỏ qua lỗi tạm thời khi kiểm tra User Token "${acc.name}" (không đánh dấu expired): ${accErrorMsg}`,
+          );
+        }
       }
 
-      /** If User Token is invalid */
+      /** Nếu chỉ là lỗi mạng/rate-limit tạm thời -> giữ nguyên trạng thái hiện tại, KHÔNG đánh dấu expired */
+      if (isAccTransientError) {
+        results.push({
+          accountId: acc.id,
+          accountName: acc.name,
+          status: acc.status || 'active',
+          warning: `Lỗi tạm thời Graph API (giữ nguyên trạng thái): ${accErrorMsg}`,
+          pages: acc.pages.map(p => ({ pageId: p.fb_page_id, name: p.name, status: p.token_status || 'active' }))
+        });
+        continue;
+      }
+
+      /** If User Token is definitively invalid */
       if (!isAccValid) {
         /** Nếu Nick FB có 0 Fanpage ➔ Tự động xóa sạch tài khoản rỗng bị đứt kết nối khỏi DB */
         if (acc.pages.length === 0) {
@@ -2302,15 +2358,15 @@ export class ZTTeamFacebookService {
         if (p.is_active === false) continue;
 
         let isPageValid = true;
+        let isPageTransientError = false;
         let pageErrorMsg = '';
         let followerCountFromFb: number | undefined = undefined;
 
         try {
-          const pageRes = await firstValueFrom(
-            this.httpService.get(`https://graph.facebook.com/${this.API_VERSION}/${p.fb_page_id}`, {
-              params: { fields: 'id,name,followers_count,fan_count', access_token: p.page_token_encrypted }
-            })
-          );
+          const pageRes = await ztteam_graphGetWithRetry(`https://graph.facebook.com/${this.API_VERSION}/${p.fb_page_id}`, {
+            fields: 'id,name,followers_count,fan_count',
+            access_token: p.page_token_encrypted,
+          });
           if (pageRes.data?.followers_count !== undefined || pageRes.data?.fan_count !== undefined) {
             const f1 = Number(pageRes.data.followers_count) || 0;
             const f2 = Number(pageRes.data.fan_count) || 0;
@@ -2322,7 +2378,8 @@ export class ZTTeamFacebookService {
             try {
               const userTokenRes = await firstValueFrom(
                 this.httpService.get(`https://graph.facebook.com/${this.API_VERSION}/${p.fb_page_id}`, {
-                  params: { fields: 'followers_count,fan_count', access_token: acc.user_token_encrypted }
+                  params: { fields: 'followers_count,fan_count', access_token: acc.user_token_encrypted },
+                  timeout: 12000,
                 })
               );
               if (userTokenRes.data?.followers_count !== undefined || userTokenRes.data?.fan_count !== undefined) {
@@ -2330,30 +2387,30 @@ export class ZTTeamFacebookService {
                 const uf2 = Number(userTokenRes.data.fan_count) || 0;
                 followerCountFromFb = Math.max(uf1, uf2);
               }
-            } catch (uErr: any) {
+            } catch {
               /** Bỏ qua nếu user token không đọc được */
             }
           }
         } catch (err: any) {
-          /** Thử fallback bằng user_token_encrypted của nick quản lý khi page token lỗi */
-          if (acc.user_token_encrypted) {
-            try {
-              const fbFallbackRes = await firstValueFrom(
-                this.httpService.get(`https://graph.facebook.com/${this.API_VERSION}/${p.fb_page_id}`, {
-                  params: { fields: 'id,name,followers_count,fan_count', access_token: acc.user_token_encrypted }
-                })
-              );
-              if (fbFallbackRes.data?.followers_count !== undefined || fbFallbackRes.data?.fan_count !== undefined) {
-                const f1 = Number(fbFallbackRes.data.followers_count) || 0;
-                const f2 = Number(fbFallbackRes.data.fan_count) || 0;
-                followerCountFromFb = Math.max(f1, f2);
-              }
-            } catch (fallbackErr: any) {
-              /** Bỏ qua nếu fallback cũng lỗi */
-            }
+          pageErrorMsg = err?.response?.data?.error?.message || err?.message || 'Lỗi kết nối Graph API';
+          if (ztteam_isDefinitiveTokenError(err)) {
+            isPageValid = false;
+          } else {
+            isPageTransientError = true;
+            this.logger.warn(
+              `[TokenHealth] Bỏ qua lỗi tạm thời khi kiểm tra Page "${p.name}" (không đánh dấu expired): ${pageErrorMsg}`,
+            );
           }
-          isPageValid = false;
-          pageErrorMsg = err.response?.data?.error?.message || err.message;
+        }
+
+        if (isPageTransientError) {
+          pageResults.push({
+            pageId: p.fb_page_id,
+            name: p.name,
+            status: p.token_status || 'active',
+            warning: pageErrorMsg,
+          });
+          continue;
         }
 
         const newStatus = isPageValid ? 'active' : 'expired';
