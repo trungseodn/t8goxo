@@ -23,6 +23,8 @@ export class ZTTeamFacebookService {
     return { success: true, timestamp: this.lastBrandingWorkerPingAt };
   }
   private readonly API_VERSION = 'v25.0';
+  private readonly insightsCache = new Map<string, { data: any[]; expiresAt: number }>();
+  private readonly INSIGHTS_CACHE_TTL_MS = 5 * 60 * 1000;
 
   constructor(
     private readonly httpService: HttpService,
@@ -1314,7 +1316,7 @@ export class ZTTeamFacebookService {
   async ztteam_getPageInsights(pageId: string, userId?: string) {
     const page = await this.prisma.ztteam_pages.findFirst({
       where: { OR: [{ id: pageId }, { fb_page_id: pageId }] },
-      include: { fb_account: true }
+      select: { id: true, fb_page_id: true, page_token_encrypted: true }
     });
 
     if (!page) {
@@ -1322,33 +1324,84 @@ export class ZTTeamFacebookService {
     }
 
     const realFbPageId = page.fb_page_id;
+    const now = Date.now();
+    const cached = this.insightsCache.get(realFbPageId);
+    if (cached && cached.expiresAt > now) {
+      return cached.data;
+    }
+
+    const metrics = [
+      'page_media_view',
+      'page_total_media_view_unique',
+      'page_views_total',
+      'page_post_engagements',
+      'page_daily_follows',
+    ];
+
+    const saveCache = (data: any[]) => {
+      if (this.insightsCache.size > 500) {
+        const firstKey = this.insightsCache.keys().next().value;
+        if (firstKey) this.insightsCache.delete(firstKey);
+      }
+      this.insightsCache.set(realFbPageId, { data, expiresAt: now + this.INSIGHTS_CACHE_TTL_MS });
+    };
 
     try {
-      const metrics = ['page_media_view', 'page_total_media_view_unique', 'page_views_total', 'page_post_engagements', 'page_daily_follows', 'page_fans'];
-      const results = [];
+      /** Gộp 5 metric daily hợp lệ vào 1 request duy nhất để giảm 5x tải Graph API */
+      const batchRes = await firstValueFrom(
+        this.httpService.get(
+          `https://graph.facebook.com/${this.API_VERSION}/${realFbPageId}/insights`,
+          {
+            params: {
+              metric: metrics.join(','),
+              period: 'day',
+              date_preset: 'last_28d',
+              access_token: page.page_token_encrypted,
+            },
+            timeout: 12000,
+          }
+        )
+      );
+      if (Array.isArray(batchRes.data?.data)) {
+        saveCache(batchRes.data.data);
+        return batchRes.data.data;
+      }
+    } catch (batchErr: any) {
+      this.logger.warn(
+        `Batched insights failed for ${realFbPageId}, falling back to parallel metrics: ${batchErr.response?.data?.error?.message || batchErr.message}`
+      );
+    }
 
-      for (const metric of metrics) {
-        try {
-          const res = await firstValueFrom(
+    try {
+      const settled = await Promise.allSettled(
+        metrics.map((metric) =>
+          firstValueFrom(
             this.httpService.get(
               `https://graph.facebook.com/${this.API_VERSION}/${realFbPageId}/insights`,
               {
-                params: { metric, period: 'day', date_preset: 'last_28d', access_token: page.page_token_encrypted }
+                params: { metric, period: 'day', date_preset: 'last_28d', access_token: page.page_token_encrypted },
+                timeout: 10000,
               }
             )
-          );
-          if (res.data?.data?.length > 0) {
-            results.push(res.data.data[0]);
-          }
-        } catch (e: any) {
-          this.logger.warn(`Failed metric ${metric}:`, e.response?.data?.error?.message);
-        }
-      }
+          )
+        )
+      );
 
+      const results: any[] = [];
+      settled.forEach((item, idx) => {
+        if (item.status === 'fulfilled' && item.value.data?.data?.length > 0) {
+          results.push(item.value.data.data[0]);
+        } else if (item.status === 'rejected') {
+          this.logger.warn(`Failed metric ${metrics[idx]}: ${item.reason?.response?.data?.error?.message || item.reason?.message}`);
+        }
+      });
+
+      if (results.length > 0) {
+        saveCache(results);
+      }
       return results;
     } catch (error: any) {
       this.logger.warn('Error fetching Facebook insights, returning empty data.', error.response?.data || error.message);
-      /** Fallback: return mock/empty data so frontend doesn't break */
       return [];
     }
   }
@@ -1589,6 +1642,7 @@ export class ZTTeamFacebookService {
 
         return {
           id: post.id,
+          targetVideoId: targetVideoId || null,
           message: post.message || '',
           created_time: post.created_time,
           full_picture: post.full_picture || null,
@@ -1607,28 +1661,49 @@ export class ZTTeamFacebookService {
       /** Sắp xếp ưu tiên theo lượt xem giảm dần, nếu bằng nhau thì theo tương tác */
       posts.sort((a, b) => (b.views || 0) - (a.views || 0) || (b.engagements || 0) - (a.engagements || 0));
 
-      /** Lấy URL bài gốc để hiển thị trên frontend */
+      /** Lấy URL bài gốc để hiển thị trên frontend (khớp cả fb_post_id và fb_video_id) */
       try {
-        const postIdsToSearch = posts.flatMap(p => p.id.includes('_') ? [p.id, p.id.split('_')[1]] : [p.id]);
+        const postIdsToSearch = Array.from(
+          new Set(
+            posts.flatMap((p: any) => {
+              const ids = [p.id];
+              if (p.id && p.id.includes('_')) ids.push(p.id.split('_')[1]);
+              if (p.targetVideoId) ids.push(p.targetVideoId);
+              return ids;
+            }).filter(Boolean)
+          )
+        );
         
         const [reels, images] = await Promise.all([
           this.prisma.ztteam_reels.findMany({
-            where: { fb_post_id: { in: postIdsToSearch }, wp_post_url: { not: null } },
-            select: { fb_post_id: true, wp_post_url: true }
+            where: {
+              OR: [{ fb_post_id: { in: postIdsToSearch } }, { fb_video_id: { in: postIdsToSearch } }],
+              wp_post_url: { not: null },
+            },
+            select: { fb_post_id: true, fb_video_id: true, wp_post_url: true }
           }),
           this.prisma.ztteam_images.findMany({
-            where: { fb_post_id: { in: postIdsToSearch }, wp_post_url: { not: null } },
-            select: { fb_post_id: true, wp_post_url: true }
+            where: {
+              OR: [{ fb_post_id: { in: postIdsToSearch } }, { fb_video_id: { in: postIdsToSearch } }],
+              wp_post_url: { not: null },
+            },
+            select: { fb_post_id: true, fb_video_id: true, wp_post_url: true }
           })
         ]);
 
         const urlMap = new Map<string, string>();
-        for (const r of reels) if (r.fb_post_id && r.wp_post_url) urlMap.set(r.fb_post_id, r.wp_post_url);
-        for (const i of images) if (i.fb_post_id && i.wp_post_url) urlMap.set(i.fb_post_id, i.wp_post_url);
+        for (const r of reels) {
+          if (r.fb_post_id && r.wp_post_url) urlMap.set(r.fb_post_id, r.wp_post_url);
+          if (r.fb_video_id && r.wp_post_url) urlMap.set(r.fb_video_id, r.wp_post_url);
+        }
+        for (const i of images) {
+          if (i.fb_post_id && i.wp_post_url) urlMap.set(i.fb_post_id, i.wp_post_url);
+          if (i.fb_video_id && i.wp_post_url) urlMap.set(i.fb_video_id, i.wp_post_url);
+        }
 
-        for (const p of posts) {
+        for (const p of posts as any[]) {
           const shortId = p.id.includes('_') ? p.id.split('_')[1] : p.id;
-          p.wp_post_url = urlMap.get(p.id) || urlMap.get(shortId) || null;
+          p.wp_post_url = urlMap.get(p.id) || urlMap.get(shortId) || (p.targetVideoId ? urlMap.get(p.targetVideoId) : null) || null;
         }
       } catch (e: any) {
         this.logger.warn(`Failed to attach wp_post_url: ${e.message}`);

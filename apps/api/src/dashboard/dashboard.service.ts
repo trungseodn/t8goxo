@@ -5,6 +5,8 @@ import { ZTTeamFacebookService } from '../facebook/facebook.service';
 @Injectable()
 export class ZTTeamDashboardService {
   private readonly logger = new Logger(ZTTeamDashboardService.name);
+  private readonly chartCache = new Map<string, { data: any; expiresAt: number }>();
+  private readonly CHART_CACHE_TTL_MS = 3 * 60 * 1000;
 
   constructor(
     private readonly prisma: PrismaService,
@@ -280,6 +282,12 @@ export class ZTTeamDashboardService {
     const caller = await this.prisma.ztteam_users.findUnique({ where: { id: userId }, select: { role: true } });
     const isAdmin = caller?.role === 'ADMIN';
 
+    const cacheKey = `${isAdmin ? 'ADMIN' : userId}:${days}:${pageId || ''}:${siteId || ''}:${targetUserId || ''}`;
+    const cachedChart = this.chartCache.get(cacheKey);
+    if (cachedChart && cachedChart.expiresAt > Date.now()) {
+      return cachedChart.data;
+    }
+
     const accountWhere: any = {};
     if (!isAdmin || targetUserId) {
       accountWhere.owner_user_id = targetUserId || userId;
@@ -468,183 +476,240 @@ export class ZTTeamDashboardService {
     /** ZTTeam: 1. Lấy tất cả bài viết do chính hệ thống tạo và đăng trong khoảng thời gian đã chọn */
     const startDate = new Date(Date.now() - days * 86400 * 1000);
 
-    const [systemImages, systemReels] = await Promise.all([
+    const [systemImages, systemReels, allPageReelsStats, allPageImagesStats] = await Promise.all([
       this.prisma.ztteam_images.findMany({
         where: {
           page_id: { in: pageIds },
           is_posted: true,
-          fb_post_id: { not: null },
+          OR: [{ fb_post_id: { not: null } }, { fb_video_id: { not: null } }],
           posted_at: { gte: startDate },
         },
         select: {
           id: true,
           page_id: true,
           fb_post_id: true,
+          fb_video_id: true,
           wp_post_title: true,
           image_url: true,
           video_url: true,
           posted_at: true,
+          current_views: true,
         },
       }),
       this.prisma.ztteam_reels.findMany({
         where: {
           page_id: { in: pageIds },
           is_posted: true,
-          fb_post_id: { not: null },
+          OR: [{ fb_post_id: { not: null } }, { fb_video_id: { not: null } }],
           posted_at: { gte: startDate },
         },
         select: {
           id: true,
           page_id: true,
           fb_post_id: true,
+          fb_video_id: true,
           wp_post_title: true,
           thumbnail_url: true,
           video_url: true,
           posted_at: true,
+          current_views: true,
         },
+      }),
+      /** Gộp 200 query groupBy lẻ thành 2 query bulk cho toàn bộ pageIds */
+      this.prisma.ztteam_reels.groupBy({
+        by: ['page_id', 'status', 'is_posted'],
+        where: { page_id: { in: pageIds }, OR: [{ is_posted: true }, { status: 'FAILED' }] },
+        _count: { id: true },
+      }),
+      this.prisma.ztteam_images.groupBy({
+        by: ['page_id', 'status', 'is_posted'],
+        where: { page_id: { in: pageIds }, OR: [{ is_posted: true }, { status: 'FAILED' }] },
+        _count: { id: true },
       }),
     ]);
 
-    const pageToSystemPostIds = new Map<string, Set<string>>();
-    const systemPostsByFbId = new Map<string, any>();
+    const pageStatsMap = new Map<string, { published: number; failed: number }>();
+    for (const r of allPageReelsStats) {
+      if (!r.page_id) continue;
+      const cur = pageStatsMap.get(r.page_id) || { published: 0, failed: 0 };
+      if (r.is_posted) cur.published += r._count.id;
+      if (r.status === 'FAILED') cur.failed += r._count.id;
+      pageStatsMap.set(r.page_id, cur);
+    }
+    for (const img of allPageImagesStats) {
+      if (!img.page_id) continue;
+      const cur = pageStatsMap.get(img.page_id) || { published: 0, failed: 0 };
+      if (img.is_posted) cur.published += img._count.id;
+      if (img.status === 'FAILED') cur.failed += img._count.id;
+      pageStatsMap.set(img.page_id, cur);
+    }
 
-    [...systemImages, ...systemReels].forEach((p) => {
-      if (p.page_id && p.fb_post_id) {
-        if (!pageToSystemPostIds.has(p.page_id)) {
-          pageToSystemPostIds.set(p.page_id, new Set());
-        }
-        pageToSystemPostIds.get(p.page_id)!.add(p.fb_post_id);
-        systemPostsByFbId.set(p.fb_post_id, p);
+    const pageToSystemPosts = new Map<string, any[]>();
+    for (const p of [...systemImages, ...systemReels]) {
+      if (!p.page_id) continue;
+      if (!pageToSystemPosts.has(p.page_id)) {
+        pageToSystemPosts.set(p.page_id, []);
       }
-    });
+      pageToSystemPosts.get(p.page_id)!.push(p);
+    }
 
     const leaderboard: any[] = [];
     const allSystemVideoObjects: any[] = [];
 
-    await Promise.all(
-      pages.map(async (page) => {
-        /** Lấy sản lượng của page */
-        const [pageReels, pageImages] = await Promise.all([
-          this.prisma.ztteam_reels.groupBy({
-            by: ['status', 'is_posted'],
-            where: { page_id: page.id, OR: [{ is_posted: true }, { status: 'FAILED' }] },
-            _count: { id: true },
-          }),
-          this.prisma.ztteam_images.groupBy({
-            by: ['status', 'is_posted'],
-            where: { page_id: page.id, OR: [{ is_posted: true }, { status: 'FAILED' }] },
-            _count: { id: true },
-          }),
+    /** Xử lý từng Fanpage với concurrency pool (10 luồng song song) để tránh bão Graph API gây timeout/rate-limit */
+    const CONCURRENCY = 10;
+    let cursor = 0;
+
+    const processPage = async (page: typeof pages[number]) => {
+      const counts = pageStatsMap.get(page.id) || { published: 0, failed: 0 };
+      const published = counts.published;
+      const failed = counts.failed;
+
+      const pageSysPosts = pageToSystemPosts.get(page.id) || [];
+      let pageViews = 0;
+      let pageReach = 0;
+      let systemVideoReach = 0;
+      let pageNewFollowers = 0;
+      let pageInteractions = 0;
+
+      const liveVideosById = new Map<string, any>();
+
+      if (page.page_token_encrypted && page.fb_page_id) {
+        const shouldFetchVideos = pageSysPosts.length > 0;
+        const [vidSettled, insSettled] = await Promise.allSettled([
+          shouldFetchVideos
+            ? (async () => {
+                const vidUrl = new URL(`https://graph.facebook.com/v22.0/${page.fb_page_id}/videos`);
+                vidUrl.searchParams.set(
+                  'fields',
+                  'id,views,created_time,description,picture,thumbnails{uri,is_preferred,height,width},permalink_url,video_insights.metric(blue_reels_play_count){values}'
+                );
+                vidUrl.searchParams.set('limit', '100');
+                vidUrl.searchParams.set('access_token', page.page_token_encrypted);
+
+                const vidRes = await fetch(vidUrl.toString(), { signal: AbortSignal.timeout(10000) });
+                if (!vidRes.ok) return [];
+                const vidData = await vidRes.json();
+                return Array.isArray(vidData?.data) ? vidData.data : [];
+              })()
+            : Promise.resolve([]),
+          this.facebookService.ztteam_getPageInsights(page.id, userId),
         ]);
 
-        let published = 0;
-        let failed = 0;
-        pageReels.forEach((r) => {
-          if (r.is_posted) published += r._count.id;
-          if (r.status === 'FAILED') failed += r._count.id;
-        });
-        pageImages.forEach((img) => {
-          if (img.is_posted) published += img._count.id;
-          if (img.status === 'FAILED') failed += img._count.id;
-        });
-
-        const sysPostIds = pageToSystemPostIds.get(page.id) || new Set<string>();
-        let pageViews = 0;
-        let pageReach = 0;
-        let systemVideoReach = 0;
-        let pageNewFollowers = 0;
-        let pageInteractions = 0;
-
-        /** ZTTeam: Truy vấn video views và blue_reels_play_count (reach duy nhất) chuẩn API Facebook */
-        if (page.page_token_encrypted && page.fb_page_id) {
-          try {
-            const vidUrl = new URL(`https://graph.facebook.com/v21.0/${page.fb_page_id}/videos`);
-            vidUrl.searchParams.set('fields', 'id,views,created_time,description,picture,thumbnails{uri,is_preferred,height,width},permalink_url,video_insights.metric(blue_reels_play_count){values}');
-            vidUrl.searchParams.set('limit', '100');
-            vidUrl.searchParams.set('access_token', page.page_token_encrypted);
-
-            const vidRes = await fetch(vidUrl.toString());
-            const vidData = await vidRes.json();
-            const videos = vidData?.data || [];
-
-            for (const v of videos) {
-              if (sysPostIds.has(v.id)) {
-                const vViews = Number(v.views) || 0;
-                pageViews += vViews;
-
-                /** ZTTeam: Lấy lượt người xem duy nhất (unique reach) thực tế từ API Facebook */
-                const bluePlays = v.video_insights?.data?.[0]?.values?.[0]?.value;
-                const vReach = typeof bluePlays === 'number' ? bluePlays : 0;
-                systemVideoReach += vReach;
-
-                const sysPost = systemPostsByFbId.get(v.id);
-                /** ZTTeam: Ưu tiên lấy Thumbnail video Reel thực tế từ Facebook CDN (chuẩn HD hoặc picture), đồng bộ chuẩn xác với trang chi tiết Fanpage */
-                const ztteam_fbVideoThumb = v.thumbnails?.data?.find((t: any) => t.is_preferred)?.uri || v.picture;
-                const ztteam_finalThumbnail = ztteam_fbVideoThumb || sysPost?.thumbnail_url || (sysPost?.image_url && sysPost.image_url.startsWith('http') ? sysPost.image_url : null) || 'https://placehold.co/1080x1920/2563eb/white?text=ZTTeam';
-
-                allSystemVideoObjects.push({
-                  id: v.id,
-                  title: sysPost?.wp_post_title || v.description?.slice(0, 100) || 'Video do hệ thống đăng',
-                  thumbnail: ztteam_finalThumbnail,
-                  pageName: page.name,
-                  date: v.created_time || sysPost?.posted_at,
-                  views: vViews,
-                  reactions: 0,
-                  comments: 0,
-                  shares: 0,
-                  engagements: vViews,
-                  videoUrl: v.permalink_url ? `https://facebook.com${v.permalink_url}` : `https://facebook.com/${v.id}`,
-                });
-              }
+        if (vidSettled.status === 'fulfilled') {
+          for (const v of vidSettled.value) {
+            if (v?.id) {
+              liveVideosById.set(String(v.id), v);
             }
-          } catch (vidErr: any) {
-            this.logger.warn(`Lỗi lấy video views cho ${page.name}: ${vidErr.message}`);
           }
-
-          /** ZTTeam: Lấy insights từ Facebook: Reach trang, Follower mới, Tương tác */
-          try {
-            const report = await this.facebookService.ztteam_getPageInsights(page.id, userId);
-            if (Array.isArray(report)) {
-              const reachMetric = report.find((m: any) => m.name === 'page_total_media_view_unique');
-              if (reachMetric?.values) {
-                const insReach = reachMetric.values.slice(-days).reduce((s: number, v: any) => s + (v.value || 0), 0);
-                pageReach = insReach;
-              }
-              const followMetric = report.find((m: any) => m.name === 'page_daily_follows');
-              if (followMetric?.values) {
-                pageNewFollowers = followMetric.values.slice(-days).reduce((s: number, v: any) => s + (v.value || 0), 0);
-              }
-              const engMetric = report.find((m: any) => m.name === 'page_post_engagements');
-              if (engMetric?.values) {
-                pageInteractions = engMetric.values.slice(-days).reduce((s: number, v: any) => s + (v.value || 0), 0);
-              }
-            }
-          } catch (insErr: any) {
-            this.logger.warn(`Lỗi lấy insights cho ${page.name}: ${insErr.message}`);
-          }
+        } else {
+          this.logger.warn(`Lỗi lấy video views cho ${page.name}: ${vidSettled.reason?.message || vidSettled.reason}`);
         }
 
-        /** ZTTeam: Tiếp cận thực tế lấy số lớn nhất giữa Reach trang của Facebook và Reach video realtime của Facebook, tuyệt đối không dùng hệ số ảo */
-        pageReach = Math.max(pageReach, systemVideoReach);
+        if (insSettled.status === 'fulfilled' && Array.isArray(insSettled.value)) {
+          const report = insSettled.value;
+          const reachMetric = report.find((m: any) => m.name === 'page_total_media_view_unique');
+          if (reachMetric?.values) {
+            pageReach = reachMetric.values.slice(-days).reduce((s: number, v: any) => s + (v.value || 0), 0);
+          }
+          const followMetric = report.find((m: any) => m.name === 'page_daily_follows');
+          if (followMetric?.values) {
+            pageNewFollowers = followMetric.values.slice(-days).reduce((s: number, v: any) => s + (v.value || 0), 0);
+          }
+          const engMetric = report.find((m: any) => m.name === 'page_post_engagements');
+          if (engMetric?.values) {
+            pageInteractions = engMetric.values.slice(-days).reduce((s: number, v: any) => s + (v.value || 0), 0);
+          }
+        } else if (insSettled.status === 'rejected') {
+          this.logger.warn(`Lỗi lấy insights cho ${page.name}: ${insSettled.reason?.message || insSettled.reason}`);
+        }
+      }
 
-        leaderboard.push({
-          pageId: page.id,
+      /** ZTTeam: Đối chiếu theo CẢ fb_video_id lẫn fb_post_id và kết hợp current_views đã đồng bộ trong DB (không bao giờ mất view Reel) */
+      for (const sysPost of pageSysPosts) {
+        const videoId = sysPost.fb_video_id ? String(sysPost.fb_video_id) : '';
+        const postId = sysPost.fb_post_id ? String(sysPost.fb_post_id) : '';
+        const shortPostId = postId.includes('_') ? postId.split('_')[1] : postId;
+
+        const liveVid =
+          (videoId && liveVideosById.get(videoId)) ||
+          (postId && liveVideosById.get(postId)) ||
+          (shortPostId && liveVideosById.get(shortPostId)) ||
+          null;
+
+        const liveViews = liveVid ? Number(liveVid.views) || 0 : 0;
+        const bluePlays = liveVid?.video_insights?.data?.[0]?.values?.[0]?.value;
+        const livePlays = typeof bluePlays === 'number' ? bluePlays : 0;
+        const dbViews = Number(sysPost.current_views) || 0;
+
+        const postViews = Math.max(liveViews, livePlays, dbViews);
+        pageViews += postViews;
+        if (livePlays > 0) {
+          systemVideoReach += livePlays;
+        }
+
+        const fbVideoThumb =
+          liveVid?.thumbnails?.data?.find((t: any) => t.is_preferred)?.uri ||
+          liveVid?.picture ||
+          null;
+        const fallbackImg =
+          sysPost.thumbnail_url ||
+          (sysPost.image_url && (sysPost.image_url.startsWith('http') || sysPost.image_url.startsWith('/'))
+            ? sysPost.image_url
+            : null);
+        const finalThumbnail =
+          fbVideoThumb || fallbackImg || 'https://placehold.co/1080x1920/2563eb/white?text=ZTTeam';
+
+        const videoUrl = liveVid?.permalink_url
+          ? liveVid.permalink_url.startsWith('http')
+            ? liveVid.permalink_url
+            : `https://facebook.com${liveVid.permalink_url}`
+          : videoId
+            ? `https://facebook.com/reel/${videoId}`
+            : `https://facebook.com/${postId}`;
+
+        allSystemVideoObjects.push({
+          id: videoId || postId || sysPost.id,
+          title: sysPost.wp_post_title || liveVid?.description?.slice(0, 100) || 'Video do hệ thống đăng',
+          thumbnail: finalThumbnail,
           pageName: page.name,
-          avatar: (page as any).branding_avatar_url || page.avatar,
-          totalReels: published + failed,
-          published,
-          rate: published + failed > 0 ? Math.round((published / (published + failed)) * 100) : 100,
-          fbPageId: page.fb_page_id,
-          pageToken: page.page_token_encrypted,
-          interactions: pageInteractions,
-          views: pageViews,
-          reach: pageReach,
-          followers: page.follower_count || 0,
-          newFollowers: pageNewFollowers,
-          systemPostsCount: sysPostIds.size,
+          date: liveVid?.created_time || sysPost.posted_at,
+          views: postViews,
+          reactions: 0,
+          comments: 0,
+          shares: 0,
+          engagements: postViews,
+          videoUrl,
         });
-      })
-    );
+      }
+
+      /** Tiếp cận thực tế lấy số lớn nhất giữa Reach trang của Facebook và Reach video realtime của Facebook */
+      pageReach = Math.max(pageReach, systemVideoReach);
+
+      leaderboard.push({
+        pageId: page.id,
+        pageName: page.name,
+        avatar: (page as any).branding_avatar_url || page.avatar,
+        totalReels: published + failed,
+        published,
+        rate: published + failed > 0 ? Math.round((published / (published + failed)) * 100) : 100,
+        fbPageId: page.fb_page_id,
+        interactions: pageInteractions,
+        views: pageViews,
+        reach: pageReach,
+        followers: page.follower_count || 0,
+        newFollowers: pageNewFollowers,
+        systemPostsCount: pageSysPosts.length,
+      });
+    };
+
+    const workers = Array.from({ length: Math.min(CONCURRENCY, pages.length) }, async () => {
+      while (cursor < pages.length) {
+        const idx = cursor++;
+        await processPage(pages[idx]);
+      }
+    });
+    await Promise.all(workers);
 
     /** ZTTeam: Tạo 3 Bảng Xếp Hạng chuyên sâu theo từng tiêu chí */
     const topByViews = [...leaderboard].sort((a, b) => (b.views || 0) - (a.views || 0) || (b.published || 0) - (a.published || 0));
@@ -661,14 +726,14 @@ export class ZTTeamDashboardService {
     allSystemVideoObjects.sort((a, b) => (b.views || 0) - (a.views || 0));
     const highlightedPosts = allSystemVideoObjects.slice(0, 15);
 
-    return {
+    const payload = {
       overview: {
         totalMediaViews: overviewMediaViews,
         totalUniqueReach: overviewUniqueReach,
         totalEngagements: overviewEngagements,
         totalFollowers,
         newFollowers: overviewNewFollowers,
-        totalSystemPosts: [...systemImages, ...systemReels].length,
+        totalSystemPosts: systemImages.length + systemReels.length,
       },
       chartData,
       leaderboard: topByViews.slice(0, 10),
@@ -678,5 +743,13 @@ export class ZTTeamDashboardService {
       highlightedPosts,
       details: highlightedPosts,
     };
+
+    if (this.chartCache.size > 50) {
+      const oldestKey = this.chartCache.keys().next().value;
+      if (oldestKey) this.chartCache.delete(oldestKey);
+    }
+    this.chartCache.set(cacheKey, { data: payload, expiresAt: Date.now() + this.CHART_CACHE_TTL_MS });
+
+    return payload;
   }
 }
