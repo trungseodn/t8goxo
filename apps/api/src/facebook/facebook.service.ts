@@ -1854,16 +1854,40 @@ export class ZTTeamFacebookService {
       throw new Error('Fanpage không tồn tại hoặc chưa cấu hình token');
     }
 
-    try {
+    const postCommentToTarget = async (targetId: string) => {
       const response = await firstValueFrom(
         this.httpService.post(
-          `https://graph.facebook.com/${this.API_VERSION}/${postId}/comments`,
+          `https://graph.facebook.com/${this.API_VERSION}/${targetId}/comments`,
           { message, access_token: page.page_token_encrypted },
           { timeout: 15000 },
         )
       );
       return response.data;
+    };
+
+    try {
+      return await postCommentToTarget(postId);
     } catch (error: any) {
+      const fbErr = error?.response?.data?.error;
+      const errCode = Number(fbErr?.code);
+      const errMsg = String(fbErr?.message || '');
+      const isSingularStatusErr =
+        errCode === 12 || errMsg.toLowerCase().includes('singular statuses api');
+
+      /** Reel/Post lưu fb_post_id trần không có prefix pageId_ -> tự động fallback sang {pageId}_{postId} */
+      if (isSingularStatusErr && pageId && postId && !postId.includes('_')) {
+        const compositeId = `${pageId}_${postId}`;
+        try {
+          this.logger.warn(
+            `[PublishComment] Post ID trần ${postId} bị lỗi (#12), tự động thử lại bằng ${compositeId}`,
+          );
+          return await postCommentToTarget(compositeId);
+        } catch (retryErr: any) {
+          this.logger.error('Error publishing comment to Facebook (retry compositeId)', retryErr.response?.data || retryErr.message);
+          throw retryErr;
+        }
+      }
+
       this.logger.error('Error publishing comment to Facebook', error.response?.data || error.message);
       throw error;
     }
@@ -1881,21 +1905,35 @@ export class ZTTeamFacebookService {
       throw new Error('Fanpage không tồn tại hoặc chưa cấu hình token');
     }
 
-    try {
+    const fetchFromTarget = async (targetId: string) => {
       const response = await firstValueFrom(
         this.httpService.get(
-          `https://graph.facebook.com/${this.API_VERSION}/${objectId}/comments`,
+          `https://graph.facebook.com/${this.API_VERSION}/${targetId}/comments`,
           {
             params: {
               access_token: page.page_token_encrypted,
               fields: 'id,from,message,created_time,comments{id,from,message,created_time}',
               limit: 25
-            }
+            },
+            timeout: 12000,
           }
         )
       );
       return response.data?.data || [];
+    };
+
+    try {
+      return await fetchFromTarget(objectId);
     } catch (error: any) {
+      const errCode = Number(error?.response?.data?.error?.code);
+      if (errCode === 12 && pageId && objectId && !objectId.includes('_')) {
+        try {
+          return await fetchFromTarget(`${pageId}_${objectId}`);
+        } catch (retryErr: any) {
+          this.logger.error(`Error fetching comments for ${pageId}_${objectId}: ${retryErr.response?.data?.error?.message || retryErr.message}`);
+          return [];
+        }
+      }
       this.logger.error(`Error fetching comments for ${objectId}: ${error.response?.data?.error?.message || error.message}`);
       return [];
     }
@@ -3630,25 +3668,44 @@ export class ZTTeamFacebookService {
     let lastError: any = null;
     let isRateLimit = false;
 
-    // 1. Chèn vào Comment
+    // 1. Chèn vào Comment (ưu tiên fb_video_id cho Reel, fallback {pageId}_{postId} để tránh lỗi #12 singular statuses API)
     if (placement === 'comment' || placement === 'both') {
-      try {
-        const { ztteam_getNewsComment } = require('../common/ztteam_news_comment.util');
-        const commentText = ztteam_getNewsComment(trackingLink);
-        if (commentText) {
-          await this.ztteam_publishComment(page.fb_page_id, postId, commentText);
-          commentSuccess = true;
-          this.logger.log(`[Link Injection] Đã gắn link vào comment bài ${postId} trên Page "${page.name}"`);
+      const { ztteam_getNewsComment } = require('../common/ztteam_news_comment.util');
+      const commentText = ztteam_getNewsComment(trackingLink);
+      if (commentText) {
+        const candidateTargets: string[] = [];
+        if (videoId) candidateTargets.push(String(videoId));
+        if (postId) {
+          const cleanPostId = String(postId);
+          if (cleanPostId.includes('_')) {
+            candidateTargets.push(cleanPostId);
+          } else if (page?.fb_page_id) {
+            candidateTargets.push(`${page.fb_page_id}_${cleanPostId}`);
+          } else {
+            candidateTargets.push(cleanPostId);
+          }
         }
-      } catch (cmtErr: any) {
-        lastError = cmtErr;
-        const errMsg = cmtErr.response?.data?.error?.message || cmtErr.message || '';
-        const errCode = cmtErr.response?.data?.error?.code;
-        const errSub = cmtErr.response?.data?.error?.error_subcode;
-        if (errCode === 368 || errSub === 1390008 || errSub === 4854002 || errMsg.includes('limit') || errMsg.includes('spam')) {
-          isRateLimit = true;
+        const uniqueTargets = Array.from(new Set(candidateTargets.filter(Boolean)));
+
+        for (const targetId of uniqueTargets) {
+          try {
+            await this.ztteam_publishComment(page.fb_page_id, targetId, commentText);
+            commentSuccess = true;
+            this.logger.log(`[Link Injection] Đã gắn link vào comment (${targetId}) trên Page "${page.name}"`);
+            break;
+          } catch (cmtErr: any) {
+            lastError = cmtErr;
+            const errMsg = cmtErr.response?.data?.error?.message || cmtErr.message || '';
+            const errCode = Number(cmtErr.response?.data?.error?.code);
+            const errSub = Number(cmtErr.response?.data?.error?.error_subcode);
+            if (errCode === 368 || errSub === 1390008 || errSub === 4854002 || errMsg.includes('limit') || errMsg.includes('spam')) {
+              isRateLimit = true;
+              this.logger.error(`[Link Injection] Chạm rate limit khi gắn comment (${targetId}): ${errMsg}`);
+              break;
+            }
+            this.logger.warn(`[Link Injection] Không gắn được comment qua target ${targetId} trên Page "${page.name}": ${errMsg}`);
+          }
         }
-        this.logger.error(`[Link Injection] Lỗi gắn comment cho bài ${postId}: ${errMsg}`);
       }
     }
 
